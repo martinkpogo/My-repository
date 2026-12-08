@@ -58,7 +58,7 @@ const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
     requiresApproval: true,
     applicability: named("add_task"),
     description:
-      "Add a new task Martin describes to the Tasks database: drafts its name, due date and priority on a card, and saves it only when Martin taps Save.",
+      "Add a new task to the Tasks database: keeps what Martin's message says, asks for the name, due date, priority, category and comments one at a time, shows the final draft, and saves it only when Martin taps Save.",
   },
   {
     name: "update_task",
@@ -114,7 +114,10 @@ const taskManagerHat: HatManifest<TaskManagerAction> = {
   responsibilityId: "task_management",
   readHandler: taskManagerReadHandler,
   entryHandler: taskManagerEntryHandler,
-  awaitingHandlers: { task_edit: (env, state, text) => taskWrites.handleTaskEditReply(env, state, text) },
+  awaitingHandlers: {
+    task_edit: (env, state, text) => taskWrites.handleTaskEditReply(env, state, text),
+    task_field: (env, state, text) => taskWrites.handleTaskFieldReply(env, state, text),
+  },
   // Resolved at call time, like the handlers above.
   callbackHandlers: { [TASK_CALLBACK_PREFIX]: (env, state, approved, value) => taskWrites.handleTaskCardTap(env, state, approved, value) },
 };
