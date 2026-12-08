@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import type { Env, WorkState } from "../../types";
-import { acceptAiDraft, draftTaskByRules, handleAddTaskRequest, handleTaskCardTap, handleTaskEditReply, handleUpdateTaskRequest, matchTask, parseDue, parseTaskChange } from "./taskWrites";
+import { acceptAiDraft, draftTaskByRules, extractQuoted, handleAddTaskRequest, handleTaskCardTap, handleTaskFieldReply, handleUpdateTaskRequest, matchTask, parseCategory, parseDue, parseTaskChange } from "./taskWrites";
 import { operationsManifest, taskCommandFor, TASK_COMMAND_HINT } from "./operationsManifest";
 import { TASK_MANAGER_DEFINITION_PAGE_ID } from "./taskManagerNames";
 import { resolveUnitRequest } from "../dispatch";
@@ -111,14 +111,6 @@ test("Task Manager S2: command words name the Action with no AI; anything else i
   assert.strictEqual(taskCommandFor("address the printer issue"), undefined, "a word that only starts with a command word is not one");
 });
 
-test("Task Manager S2: the no-AI draft keeps his words as the name and finds the date and priority", () => {
-  assert.deepStrictEqual(draftTaskByRules("add: send the invoice by Friday, high", TODAY), { name: "send the invoice", due: "2026-12-11", priority: "High" });
-  assert.deepStrictEqual(draftTaskByRules("add call the printer tomorrow", TODAY), { name: "call the printer", due: "2026-12-09", priority: undefined });
-  assert.deepStrictEqual(draftTaskByRules("todo: renew domain on 3 Jan low priority", TODAY), { name: "renew domain", due: "2027-01-03", priority: "Low" });
-  assert.deepStrictEqual(draftTaskByRules("add: book venue urgent", TODAY), { name: "book venue", due: undefined, priority: "High" });
-  assert.deepStrictEqual(draftTaskByRules("add tidy the drive", TODAY), { name: "tidy the drive", due: undefined, priority: undefined });
-});
-
 test("Task Manager S2: due dates -- weekdays are the next one after today, past day-months roll to next year, nonsense is ignored", () => {
   assert.strictEqual(parseDue("on Tuesday", TODAY).due, "2026-12-15", "today's own weekday means next week");
   assert.strictEqual(parseDue("by wed", TODAY).due, "2026-12-09");
@@ -145,14 +137,6 @@ test("Task Manager S2: a task is matched only when exactly one open task fits", 
   assert.strictEqual(matchTask(tasks, "send invoice").candidates.length, 2);
   assert.strictEqual(matchTask(tasks, "acme").match?.name, "Send invoice to Acme");
   assert.strictEqual(matchTask(tasks, "").match, undefined);
-});
-
-test("Task Manager S2: an AI suggestion is only used when well formed; bad dates and priorities are dropped", () => {
-  assert.deepStrictEqual(acceptAiDraft({ name: "Send invoice", due: "2026-12-11", priority: "high" }, TODAY), { name: "Send invoice", due: "2026-12-11", priority: "High" });
-  assert.deepStrictEqual(acceptAiDraft({ name: "Send invoice", due: "Friday", priority: "urgent!" }, TODAY), { name: "Send invoice", due: undefined, priority: undefined });
-  assert.strictEqual(acceptAiDraft({ name: "" }, TODAY), null);
-  assert.strictEqual(acceptAiDraft({ due: "2026-12-11" }, TODAY), null);
-  assert.strictEqual(acceptAiDraft(null, TODAY), null);
 });
 
 // --- manifest ----------------------------------------------------------------
@@ -204,18 +188,6 @@ test("Task Manager S2: with no command word and the AI blocked, Martin gets the 
 
 // --- add_task ----------------------------------------------------------------
 
-test("Task Manager S2: add_task with the AI blocked drafts by rules, sends a ✅/✏️/❌ card in the Tasks topic, and writes nothing", async (t) => {
-  const log = mockFetch(t, () => ({}));
-  const state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add: send the invoice by Friday, high", NOW);
-  assert.strictEqual(state.stage, "awaiting_task_approval");
-  assert.deepStrictEqual(state.operations?.pendingTask, { kind: "create", name: "send the invoice", due: "2026-12-11", priority: "High" });
-  const card = log.sends.at(-1)!;
-  assert.strictEqual(card.message_thread_id, TASKS_TOPIC);
-  assert.match(card.text, /Drafted without AI/);
-  assert.deepStrictEqual(card.reply_markup.inline_keyboard[0].map((b: any) => b.callback_data), ["taskcard:w1:approve", "taskcard:w1:edit", "taskcard:w1:reject"]);
-  assert.strictEqual(writes(log).length, 0, "nothing is written before ✅");
-});
-
 test("Task Manager S2: add_task fails closed with no draft when the Hat definition can't be read", async (t) => {
   const log = mockFetch(t, () => {
     throw new Error("notion down");
@@ -224,70 +196,6 @@ test("Task Manager S2: add_task fails closed with no draft when the Hat definiti
   assert.strictEqual(state.stage, "cancelled");
   assert.match(log.sends.at(-1)!.text, /couldn't read the Task Manager's definition/);
   assert.strictEqual(state.operations?.pendingTask, undefined);
-});
-
-test("Task Manager S2: ✅ creates exactly the drafted task in the Tasks database, reads it back and confirms", async (t) => {
-  const created = taskPage("new-page", "send the invoice", "Not started", "2026-12-11", "High");
-  const log = mockFetch(t, (method) => (method === "POST" ? created : created));
-  const state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add: send the invoice by Friday, high", NOW);
-  const after = await handleTaskCardTap(fakeEnv(), state, true, "approve");
-  const create = log.notion.find((c) => c.method === "POST" && c.url.endsWith("/pages"))!;
-  assert.deepStrictEqual(create.body.parent, { type: "data_source_id", data_source_id: TASKS_DS });
-  assert.deepStrictEqual(create.body.properties["Task name"], { title: [{ text: { content: "send the invoice" } }] });
-  assert.deepStrictEqual(create.body.properties.Status, { status: { name: "Not started" } });
-  assert.deepStrictEqual(create.body.properties.Due, { date: { start: "2026-12-11" } });
-  assert.deepStrictEqual(create.body.properties.Priority, { select: { name: "High" } });
-  assert.deepStrictEqual(create.body.properties.Source, { select: { name: "Telegram" } });
-  assert.strictEqual(after.stage, "complete");
-  assert.match(log.sends.at(-1)!.text, /✅ Saved/);
-  assert.strictEqual(after.operations?.pendingTask, undefined);
-});
-
-test("Task Manager S2: a second ✅ on the same card writes nothing", async (t) => {
-  const created = taskPage("new-page", "x", "Not started");
-  const log = mockFetch(t, () => created);
-  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add: x", NOW);
-  state = await handleTaskCardTap(fakeEnv(), state, true, "approve");
-  const before = writes(log).length;
-  await handleTaskCardTap(fakeEnv(), state, true, "approve");
-  assert.strictEqual(writes(log).length, before);
-  assert.match(log.sends.at(-1)!.text, /no pending task/);
-});
-
-test("Task Manager S2: ❌ writes nothing", async (t) => {
-  const log = mockFetch(t, () => ({}));
-  const state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add: x", NOW);
-  const after = await handleTaskCardTap(fakeEnv(), state, false, "reject");
-  assert.strictEqual(after.stage, "cancelled");
-  assert.strictEqual(writes(log).length, 0);
-  assert.match(log.sends.at(-1)!.text, /Nothing was saved/);
-});
-
-test("Task Manager S2: ✏️ waits for the corrected wording and redrafts it on a new card, still writing nothing", async (t) => {
-  const log = mockFetch(t, () => ({}));
-  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add: sned invoice", NOW);
-  state = await handleTaskCardTap(fakeEnv(), state, false, "edit");
-  assert.strictEqual(state.awaiting, "task_edit");
-  assert.strictEqual(state.operations?.pendingTask, undefined);
-  state = await handleTaskEditReply(fakeEnv(), state, "send invoice on Monday");
-  assert.strictEqual(state.awaiting, undefined);
-  assert.deepStrictEqual(state.operations?.pendingTask, { kind: "create", name: "send invoice", due: "2026-12-14", priority: undefined });
-  assert.strictEqual(writes(log).length, 0);
-});
-
-test("Task Manager S2: a failed write is reported, logged without the task name, and the card stays usable", async (t) => {
-  const log = mockFetch(t, (method, url) => {
-    if (method === "POST" && url.endsWith("/pages")) throw new Error("boom");
-    return {};
-  });
-  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add: call Kofi at Acme", NOW);
-  state = await handleTaskCardTap(fakeEnv(), state, true, "approve");
-  assert.match(log.sends.at(-1)!.text, /write to the Tasks database failed/);
-  assert.ok(state.operations?.pendingTask, "the draft is restaged for a retry");
-  const logWrites = log.notion.filter((c) => c.body?.parent?.data_source_id === "activity-log-ds");
-  assert.strictEqual(logWrites.length, 1, "the failure was logged");
-  const logged = JSON.stringify(logWrites);
-  assert.ok(!logged.includes("Kofi") && !logged.includes("Acme"), "task names never reach the Activity Log");
 });
 
 // --- update_task -------------------------------------------------------------
@@ -341,4 +249,198 @@ test("Task Manager S2: a task edited after the card was sent is not overwritten"
   state = await handleTaskCardTap(fakeEnv(), state, true, "approve");
   assert.strictEqual(log.notion.filter((c) => c.method === "PATCH").length, 0);
   assert.match(log.sends.at(-1)!.text, /edited after the card was sent/);
+});
+
+// --- guided add (Martin, 2026-12-08) -----------------------------------------
+
+const buttonsOf = (m: { reply_markup?: any }) => (m.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => b.callback_data as string);
+const tap = (state: WorkState, value: string) => handleTaskCardTap(fakeEnv(), state, value === "approve", value, NOW);
+const reply = (state: WorkState, text: string) => handleTaskFieldReply(fakeEnv(), state, text, NOW);
+
+test("Task Manager S3a: the no-AI draft keeps his words as the name and finds the date, priority and (outside a quoted name) category", () => {
+  assert.deepStrictEqual(draftTaskByRules("add: send the invoice by Friday, high", TODAY), { name: "send the invoice", due: "2026-12-11", priority: "High", category: undefined });
+  assert.deepStrictEqual(draftTaskByRules("add call the printer tomorrow", TODAY), { name: "call the printer", due: "2026-12-09", priority: undefined, category: undefined });
+  assert.deepStrictEqual(draftTaskByRules("todo: renew domain on 3 Jan low priority", TODAY), { name: "renew domain", due: "2027-01-03", priority: "Low", category: undefined });
+  assert.deepStrictEqual(draftTaskByRules('add "Call printer about the Friday banner" tomorrow, client work', TODAY), {
+    name: "Call printer about the Friday banner",
+    due: "2026-12-09",
+    priority: undefined,
+    category: "Client work",
+  });
+  assert.deepStrictEqual(draftTaskByRules("add", TODAY), { name: undefined, due: undefined, priority: undefined, category: undefined });
+});
+
+test("Task Manager S3a: quoted text is the exact name -- straight, curly and single quotes, apostrophes left alone", () => {
+  assert.strictEqual(extractQuoted('add "Review Kofi\'s deck" Friday').quoted, "Review Kofi's deck");
+  assert.strictEqual(extractQuoted("add “Pay rent” tomorrow").quoted, "Pay rent");
+  assert.strictEqual(extractQuoted("add 'Pay rent' tomorrow").quoted, "Pay rent");
+  assert.strictEqual(extractQuoted("add Martin's rent tomorrow").quoted, undefined);
+  assert.deepStrictEqual(parseTaskChange('done: "Pay rent"', TODAY), { reference: "Pay rent", changes: { status: "Done" } });
+});
+
+test("Task Manager S3a: categories are matched loosely to the five options", () => {
+  assert.strictEqual(parseCategory("africon").category, "Africon");
+  assert.strictEqual(parseCategory("Freelance").category, "Freelance");
+  assert.strictEqual(parseCategory("client").category, "Client work");
+  assert.strictEqual(parseCategory("follow up").category, "Admin & follow-up");
+  assert.strictEqual(parseCategory("admin").category, "Admin & follow-up");
+  assert.strictEqual(parseCategory("personal").category, "Personal");
+  assert.strictEqual(parseCategory("marketing").category, undefined);
+});
+
+test("Task Manager S3a: an AI suggestion is used only when well formed, and never keeps a leading 'add'", () => {
+  assert.deepStrictEqual(acceptAiDraft({ name: "Add test task", due: "2026-12-11", priority: "high", category: "personal" }, TODAY), {
+    name: "test task",
+    due: "2026-12-11",
+    priority: "High",
+    category: "Personal",
+  });
+  assert.deepStrictEqual(acceptAiDraft({ name: "Send invoice", due: "Friday", priority: "urgent!", category: "Sales" }, TODAY), {
+    name: "Send invoice",
+    due: undefined,
+    priority: undefined,
+    category: undefined,
+  });
+  assert.strictEqual(acceptAiDraft({ name: "add" }, TODAY), null);
+  assert.strictEqual(acceptAiDraft(null, TODAY), null);
+});
+
+test("Task Manager S3a: a bare 'add' asks name, due date, priority, category and comments one at a time, then shows the final draft -- writing nothing", async (t) => {
+  const log = mockFetch(t, () => ({}));
+  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add", NOW);
+  assert.match(log.sends.at(-1)!.text, /What's the task\?/);
+  assert.strictEqual(state.awaiting, "task_field");
+  state = await reply(state, "Call the printer");
+  assert.match(log.sends.at(-1)!.text, /When is it due\?/);
+  assert.deepStrictEqual(buttonsOf(log.sends.at(-1)!), ["taskcard:w1:due_today", "taskcard:w1:due_tomorrow", "taskcard:w1:due_week", "taskcard:w1:due_none", "taskcard:w1:cancel"]);
+  state = await tap(state, "due_tomorrow");
+  assert.match(log.sends.at(-1)!.text, /What priority\?/);
+  state = await tap(state, "pri_High");
+  assert.match(log.sends.at(-1)!.text, /Which category\?/);
+  state = await tap(state, "cat_2");
+  assert.match(log.sends.at(-1)!.text, /Any comments\?/);
+  state = await reply(state, "Ask about the banner size");
+  const card = log.sends.at(-1)!;
+  assert.match(card.text, /New task — draft/);
+  assert.match(card.text, /Name: Call the printer/);
+  assert.match(card.text, /Due: Wed, 9 Dec 2026/);
+  assert.match(card.text, /Priority: High/);
+  assert.match(card.text, /Category: Client work/);
+  assert.match(card.text, /Comments: Ask about the banner size/);
+  assert.deepStrictEqual(buttonsOf(card), ["taskcard:w1:approve", "taskcard:w1:edit", "taskcard:w1:reject"]);
+  assert.strictEqual(state.stage, "awaiting_task_approval");
+  assert.strictEqual(state.awaiting, undefined);
+  assert.strictEqual(writes(log).length, 0, "nothing is written before ✅");
+});
+
+test("Task Manager S3a: details given up front are not asked again (AI blocked: drafted by rules)", async (t) => {
+  const log = mockFetch(t, () => ({}));
+  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add: send the invoice by Friday, high", NOW);
+  assert.match(log.sends.at(-1)!.text, /Which category\?/, "name, due and priority were already given");
+  state = await reply(state, "freelance");
+  state = await tap(state, "notes_skip");
+  assert.deepStrictEqual(state.operations?.pendingTask, { kind: "create", name: "send the invoice", due: "2026-12-11", priority: "High", category: "Freelance", notes: undefined });
+});
+
+test("Task Manager S3a: an answer that can't be read is asked again; skip words leave a detail empty", async (t) => {
+  const log = mockFetch(t, () => ({}));
+  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), 'add "Pay rent"', NOW);
+  state = await reply(state, "sometime soon");
+  assert.match(log.sends.at(-1)!.text, /I didn't catch a date\. When is it due\?/);
+  state = await reply(state, "no date");
+  state = await reply(state, "skip");
+  state = await reply(state, "marketing");
+  assert.match(log.sends.at(-1)!.text, /That isn't one of the categories\. Which category\?/);
+  state = await reply(state, "personal");
+  state = await reply(state, "skip");
+  assert.deepStrictEqual(state.operations?.pendingTask, { kind: "create", name: "Pay rent", due: undefined, priority: undefined, category: "Personal", notes: undefined });
+});
+
+test("Task Manager S3a: a stale question button does nothing", async (t) => {
+  const log = mockFetch(t, () => ({}));
+  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), 'add "Pay rent"', NOW);
+  state = await tap(state, "due_none");
+  state = await tap(state, "due_today");
+  assert.match(log.sends.at(-1)!.text, /already been answered/);
+  assert.strictEqual(state.operations?.guide?.draft.due, undefined);
+});
+
+test("Task Manager S3a: ❌ on a question cancels the add, writing nothing", async (t) => {
+  const log = mockFetch(t, () => ({}));
+  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), "add", NOW);
+  state = await tap(state, "cancel");
+  assert.strictEqual(state.stage, "cancelled");
+  assert.strictEqual(state.awaiting, undefined);
+  assert.match(log.sends.at(-1)!.text, /Cancelled\. Nothing was saved\./);
+  assert.strictEqual(writes(log).length, 0);
+});
+
+async function finalDraft(t: any, notion: (method: string, url: string, body: any) => any = () => ({})) {
+  const log = mockFetch(t, notion);
+  let state = await handleAddTaskRequest(fakeEnv(), workState("add_task"), '"Call Kofi at Acme" tomorrow high', NOW);
+  state = await tap(state, "cat_2");
+  state = await reply(state, "about the banner");
+  return { log, state };
+}
+
+test("Task Manager S3a: ✏️ on the final draft changes one detail and shows the draft again, still writing nothing", async (t) => {
+  const { log, state: drafted } = await finalDraft(t);
+  let state = await tap(drafted, "edit");
+  assert.match(log.sends.at(-1)!.text, /What do you want to change\?/);
+  assert.ok(buttonsOf(log.sends.at(-1)!).includes("taskcard:w1:ed_due"));
+  state = await tap(state, "ed_due");
+  assert.match(log.sends.at(-1)!.text, /When is it due\?/);
+  state = await reply(state, "Friday");
+  assert.match(log.sends.at(-1)!.text, /New task — draft/);
+  assert.match(log.sends.at(-1)!.text, /Due: Fri, 11 Dec 2026/);
+  assert.match(log.sends.at(-1)!.text, /Category: Client work/, "the other details are kept");
+  assert.strictEqual(state.operations?.pendingTask?.kind, "create");
+  assert.strictEqual(writes(log).length, 0);
+});
+
+test("Task Manager S3a: ✅ creates exactly the final draft -- name, due, priority, category, comments, source -- and reads it back", async (t) => {
+  const saved = {
+    ...taskPage("new-page", "Call Kofi at Acme", "Not started", "2026-12-09", "High"),
+  } as any;
+  saved.properties.Category = { select: { name: "Client work" } };
+  saved.properties.Notes = { rich_text: [{ plain_text: "about the banner" }] };
+  const { log, state: drafted } = await finalDraft(t, () => saved);
+  const state = await tap(drafted, "approve");
+  const create = log.notion.find((c) => c.method === "POST" && c.url.endsWith("/pages") && c.body?.parent?.data_source_id === TASKS_DS)!;
+  assert.deepStrictEqual(create.body.properties, {
+    "Task name": { title: [{ text: { content: "Call Kofi at Acme" } }] },
+    Status: { status: { name: "Not started" } },
+    Source: { select: { name: "Telegram" } },
+    Due: { date: { start: "2026-12-09" } },
+    Priority: { select: { name: "High" } },
+    Category: { select: { name: "Client work" } },
+    Notes: { rich_text: [{ text: { content: "about the banner" } }] },
+  });
+  assert.strictEqual(state.stage, "complete");
+  assert.match(log.sends.at(-1)!.text, /✅ Saved/);
+  assert.strictEqual(state.operations?.guide, undefined);
+  const before = writes(log).length;
+  await tap(state, "approve");
+  assert.strictEqual(writes(log).length, before, "a second ✅ writes nothing");
+});
+
+test("Task Manager S3a: ❌ on the final draft writes nothing", async (t) => {
+  const { log, state: drafted } = await finalDraft(t);
+  const state = await tap(drafted, "reject");
+  assert.strictEqual(state.stage, "cancelled");
+  assert.strictEqual(writes(log).length, 0);
+  assert.match(log.sends.at(-1)!.text, /Nothing was saved/);
+});
+
+test("Task Manager S3a: a failed write is reported, logged without the task name, and the draft stays usable", async (t) => {
+  const { log, state: drafted } = await finalDraft(t, (method, url, body) => {
+    if (method === "POST" && url.endsWith("/pages") && body?.parent?.data_source_id === TASKS_DS) throw new Error("boom");
+    return {};
+  });
+  const state = await tap(drafted, "approve");
+  assert.match(log.sends.at(-1)!.text, /write to the Tasks database failed/);
+  assert.ok(state.operations?.pendingTask, "the draft is restaged for a retry");
+  const logWrites = log.notion.filter((c) => c.body?.parent?.data_source_id === "activity-log-ds");
+  assert.strictEqual(logWrites.length, 1, "the failure was logged");
+  assert.ok(!JSON.stringify(logWrites).includes("Kofi") && !JSON.stringify(logWrites).includes("Acme"), "task names never reach the Activity Log");
 });

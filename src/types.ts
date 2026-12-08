@@ -535,7 +535,9 @@ export interface WorkState {
      */
     | "bd_opportunity_evidence_gap"
     /** Task Manager: Martin tapped ✏️ on a task draft and is sending the corrected wording. */
-    | "task_edit";
+    | "task_edit"
+    /** Task Manager: the guided add is waiting for Martin's answer to one question (name, due date, priority, category or comments). */
+    | "task_field";
   createdAt: string;
   updatedAt: string;
 

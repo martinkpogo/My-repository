@@ -1,5 +1,5 @@
 import type { Env, WorkState } from "../../types";
-import { createPage, getPage, queryDataSource, select, title, updatePage, type NotionPage, type NotionProperties } from "../../notion";
+import { createPage, getPage, plainText, queryDataSource, richText, select, title, updatePage, type NotionPage, type NotionProperties } from "../../notion";
 import { mintApprovalProofForWork, workSessionContext } from "../../access";
 import { getGovernance } from "../../governance";
 import { generate } from "../../ai";
@@ -8,19 +8,23 @@ import { sendHatMessage, type HatMessageTarget, type InlineButton } from "../../
 import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { localDate, taskTimeZone, toOpenTask } from "./taskManager";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
-import type { OperationsWorkState, PendingTask } from "./operationsState";
+import type { OperationsWorkState, PendingTask, TaskDraft, TaskField } from "./operationsState";
 
 /**
  * Task Manager, Stage 2 (Martin, 2026-12-08): add a task and change a task,
  * each written to the Tasks database only after Martin taps ✅ on a draft card.
  *
- *  - `add_task`: the AI (`operations.task_draft`) suggests a name, due date and
- *    priority. If the AI is blocked or unavailable, fixed rules draft it
- *    instead: his own words become the name, plus any date or priority they
- *    can spot. Either way the result is only a draft.
+ *  - `add_task` is a short guided conversation (Martin, 2026-12-08): whatever
+ *    his first message already says is kept, and the Task Manager then asks,
+ *    one at a time with tap buttons, for the name (if missing), due date,
+ *    priority, category and comments, before showing the final draft. Text in
+ *    quotes is taken as the exact name. Otherwise the AI
+ *    (`operations.task_draft`) reads the first message; if it is blocked or
+ *    unavailable, fixed rules do. Either way the result is only a draft.
  *  - `update_task`: fixed rules find the one open task he named and the change
  *    he asked for (done / in progress / a new due date / a priority). No AI.
- *  - ✏️ asks for the corrected wording and redrafts; ❌ writes nothing.
+ *  - ✏️ on a new task's draft asks which detail to change; on a change it
+ *    asks for the corrected wording. ❌ writes nothing.
  *
  * Every write mints the approval proof for this Work's own Action and reads
  * the row back. Replies go to the Tasks topic the Work was started in.
@@ -29,6 +33,12 @@ import type { OperationsWorkState, PendingTask } from "./operationsState";
 const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const PRIORITIES = ["High", "Medium", "Low"] as const;
+/** The Tasks database's Category options (Martin, 2026-12-08). */
+export const TASK_CATEGORIES = ["Africon", "Freelance", "Client work", "Admin & follow-up", "Personal"] as const;
+/** The order the guided add asks in. */
+const FIELD_ORDER: TaskField[] = ["name", "due", "priority", "category", "notes"];
+const COMMAND_WORD = /^\s*(?:add|new task|new|todo|to-do|task)\b[\s:,\-–—]*/i;
+const SKIP_WORDS = /^\s*(?:skip|none|no|nope|n\/a|-|no date|nothing)\s*[.!]*\s*$/i;
 
 function operationsOf(state: WorkState): OperationsWorkState {
   state.operations ??= {};
@@ -123,31 +133,65 @@ export function parsePriority(text: string): { priority?: string; rest: string }
   return { priority: word.charAt(0).toUpperCase() + word.slice(1), rest: cut(text, m) };
 }
 
-/** The no-AI draft of a new task: his words are the name, plus any date or priority found. Pure. */
-export function draftTaskByRules(text: string, today: string): { name: string; due?: string; priority?: string } {
-  const body = text.replace(/^\s*(?:add|new task|new|todo|to-do|task)\b[\s:,\-–—]*/i, "");
-  const due = parseDue(body, today);
+/** Text Martin put in quotes ("…", “…”, ‘…’ or '…'): the exact task name. Pure. */
+export function extractQuoted(text: string): { quoted?: string; rest: string } {
+  const m = text.match(/["“”]([^"“”]+)["“”]|(?:^|(?<=\s))[‘']([^‘’']+)[’'](?=$|[\s,.;:!?])/);
+  if (!m) return { rest: text };
+  const quoted = tidy(m[1] ?? m[2] ?? "");
+  return quoted ? { quoted, rest: cut(text, m) } : { rest: text };
+}
+
+/** A category Martin named, matched loosely ("client", "admin", "follow up", "africon"...). Pure. */
+export function parseCategory(text: string): { category?: string; rest: string } {
+  const rules: [RegExp, string][] = [
+    [/\bafricon\b/i, "Africon"],
+    [/\bfreelance\b/i, "Freelance"],
+    [/\bclient(?:\s+work)?\b/i, "Client work"],
+    [/\b(?:admin(?:\s*(?:&|and|\/)\s*follow[\s-]?up)?|follow[\s-]?up)\b/i, "Admin & follow-up"],
+    [/\bpersonal\b/i, "Personal"],
+  ];
+  for (const [rule, category] of rules) {
+    const m = text.match(rule);
+    if (m) return { category, rest: cut(text, m) };
+  }
+  return { rest: text };
+}
+
+/** The no-AI draft of a new task: his words (or his quoted words) are the name, plus any date, priority or category found. Pure. */
+export function draftTaskByRules(text: string, today: string): TaskDraft {
+  const body = text.replace(COMMAND_WORD, "");
+  const quoted = extractQuoted(body);
+  const due = parseDue(quoted.rest, today);
   const priority = parsePriority(due.rest);
-  return { name: tidy(priority.rest), due: due.due, priority: priority.priority };
+  // A category is only taken from outside the name: from the rest when the name is quoted, never guessed from the name itself.
+  const category = quoted.quoted ? parseCategory(priority.rest) : { category: undefined, rest: priority.rest };
+  const name = quoted.quoted ?? tidy(priority.rest);
+  return { name: name || undefined, due: due.due, priority: priority.priority, category: category.category };
 }
 
 interface AiTaskDraft {
   name?: unknown;
   due?: unknown;
   priority?: unknown;
+  category?: unknown;
 }
 
 /** Validates the AI's suggestion; anything malformed is dropped, never written. */
-export function acceptAiDraft(raw: AiTaskDraft | null, today: string): { name: string; due?: string; priority?: string } | null {
+export function acceptAiDraft(raw: AiTaskDraft | null, today: string): TaskDraft | null {
   if (!raw || typeof raw.name !== "string") return null;
-  const name = tidy(raw.name);
+  const name = tidy(raw.name.replace(COMMAND_WORD, ""));
   if (name.length === 0 || name.length > 200) return null;
   const due = isIsoDate(raw.due) && raw.due >= addDays(today, -1) ? raw.due : undefined;
   const priority = PRIORITIES.find((p) => typeof raw.priority === "string" && p.toLowerCase() === raw.priority.trim().toLowerCase());
-  return { name, due, priority };
+  const category = TASK_CATEGORIES.find((c) => typeof raw.category === "string" && c.toLowerCase() === raw.category.trim().toLowerCase());
+  return { name, due, priority, category };
 }
 
-async function draftNewTask(env: Env, text: string, today: string): Promise<{ draft: { name: string; due?: string; priority?: string }; byAi: boolean }> {
+/** The first message's draft: quoted name and rules when he quoted one, else the AI, else rules. */
+async function draftNewTask(env: Env, text: string, today: string): Promise<TaskDraft> {
+  const byRules = draftTaskByRules(text, today);
+  if (extractQuoted(text).quoted) return byRules;
+  if (!text.replace(COMMAND_WORD, "").trim()) return {};
   let raw: AiTaskDraft | null = null;
   try {
     raw = await generate<AiTaskDraft>(env, {
@@ -157,9 +201,9 @@ async function draftNewTask(env: Env, text: string, today: string): Promise<{ dr
         persona: [
           "You turn one message from Martin into a single task for his task list.",
           `Today is ${today}.`,
-          'Reply with JSON only: {"name": string, "due": "YYYY-MM-DD" or null, "priority": "High" | "Medium" | "Low" or null}.',
-          "name: a short imperative task name in his own words, without the date or priority. Do not invent details he did not give.",
-          "due: only if he gave a date or day; resolve weekdays to the next such day after today. priority: only if he said one.",
+          `Reply with JSON only: {"name": string, "due": "YYYY-MM-DD" or null, "priority": "High" | "Medium" | "Low" or null, "category": ${TASK_CATEGORIES.map((c) => `"${c}"`).join(" | ")} or null}.`,
+          'name: a short imperative task name in his own words, without the date, priority or category, and without a leading "add". Do not invent details he did not give.',
+          "due: only if he gave a date or day; resolve weekdays to the next such day after today. priority and category: only if he said one.",
         ].join("\n"),
         situation: text,
       },
@@ -168,14 +212,13 @@ async function draftNewTask(env: Env, text: string, today: string): Promise<{ dr
   } catch (err) {
     console.error("Task Manager: AI task draft failed; drafting by rules", err);
   }
-  const accepted = acceptAiDraft(raw, today);
-  if (accepted) return { draft: accepted, byAi: true };
-  return { draft: draftTaskByRules(text, today), byAi: false };
+  return acceptAiDraft(raw, today) ?? byRules;
 }
 
 /** Status / due / priority Martin asked for, and the words left that name the task. Pure. */
 export function parseTaskChange(text: string, today: string): { reference: string; changes: { status?: string; due?: string; priority?: string } } {
-  let rest = text;
+  const quoted = extractQuoted(text);
+  let rest = quoted.rest;
   const changes: { status?: string; due?: string; priority?: string } = {};
   const statusRules: [RegExp, string][] = [
     [/\b(?:as\s+)?not\s+started\b/i, "Not started"],
@@ -202,7 +245,7 @@ export function parseTaskChange(text: string, today: string): { reference: strin
     rest = priority.rest;
   }
   rest = rest.replace(/^\s*(?:mark|move|set|update|change|make|complete|finish|done)\b/i, " ").replace(/\b(?:as|to|the|task)\s*$/i, " ");
-  return { reference: tidy(rest).replace(/^["“']|["”']$/g, ""), changes };
+  return { reference: quoted.quoted ?? tidy(rest), changes };
 }
 
 /** Picks the one open task the reference names: an exact name, else the only name containing it (or contained in it). */
@@ -241,24 +284,193 @@ async function definitionReadable(env: Env): Promise<boolean> {
 const NOT_CONFIGURED = "The Tasks database isn't configured for this worker (TASKS_DATA_SOURCE_ID is missing), so nothing was drafted.";
 const NO_DEFINITION = "I couldn't read the Task Manager's definition in Notion (Operations — Task Manager), so nothing was drafted. Try again shortly.";
 
-/** add_task's entry: draft the task and send the card. Writes nothing. */
+/** add_task's entry: keep what the first message says, then ask for the rest one at a time. Writes nothing. */
 export async function handleAddTaskRequest(env: Env, state: WorkState, text: string, now: Date = new Date()): Promise<WorkState> {
   if (!env.TASKS_DATA_SOURCE_ID) return stop(env, state, NOT_CONFIGURED);
   if (!(await definitionReadable(env))) return stop(env, state, NO_DEFINITION);
   const today = localDate(now, taskTimeZone(env));
-  const { draft, byAi } = await draftNewTask(env, text, today);
-  if (!draft.name) {
-    return stop(env, state, 'I couldn\'t find a task in that message. Try e.g. "add: send the invoice by Friday, high". Nothing was saved.');
+  const draft = await draftNewTask(env, text, today);
+  // A detail his first message already gave is settled: it is not asked again.
+  const asked = FIELD_ORDER.filter((field) => draft[field] !== undefined);
+  operationsOf(state).guide = { draft, asked };
+  return askNext(env, state, now);
+}
+
+function cancelRow(workId: string): InlineButton[] {
+  return [{ text: "❌ Cancel", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:cancel` }];
+}
+
+function questionFor(field: TaskField, workId: string): { text: string; buttons: InlineButton[][] } {
+  const b = (text: string, value: string): InlineButton => ({ text, callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:${value}` });
+  switch (field) {
+    case "name":
+      return { text: "What's the task?", buttons: [cancelRow(workId)] };
+    case "due":
+      return {
+        text: 'When is it due? Tap one, or type a date (e.g. "Friday", "12 Dec").',
+        buttons: [[b("Today", "due_today"), b("Tomorrow", "due_tomorrow"), b("In a week", "due_week")], [b("No date", "due_none")], cancelRow(workId)],
+      };
+    case "priority":
+      return { text: "What priority?", buttons: [[b("High", "pri_High"), b("Medium", "pri_Medium"), b("Low", "pri_Low")], [b("Skip", "pri_skip")], cancelRow(workId)] };
+    case "category":
+      return {
+        text: "Which category?",
+        buttons: [
+          [b("Africon", "cat_0"), b("Freelance", "cat_1"), b("Client work", "cat_2")],
+          [b("Admin & follow-up", "cat_3"), b("Personal", "cat_4")],
+          [b("Skip", "cat_skip")],
+          cancelRow(workId),
+        ],
+      };
+    case "notes":
+      return { text: "Any comments? Type them, or tap Skip.", buttons: [[b("Skip", "notes_skip")], cancelRow(workId)] };
   }
+}
+
+/** Asks the next unsettled detail, or shows the final draft when none is left. */
+async function askNext(env: Env, state: WorkState, now: Date = new Date()): Promise<WorkState> {
+  const guide = operationsOf(state).guide!;
+  const next = guide.draft.name === undefined ? "name" : FIELD_ORDER.find((field) => !guide.asked.includes(field));
+  if (!next) return sendFinalCard(env, state, now);
+  return ask(env, state, next);
+}
+
+async function ask(env: Env, state: WorkState, field: TaskField, prefix = ""): Promise<WorkState> {
+  const guide = operationsOf(state).guide!;
+  guide.current = field;
+  state.awaiting = "task_field";
+  state.stage = "awaiting_task_detail";
+  const question = questionFor(field, state.workId);
+  await sendHatMessage(env, target(state), `${prefix}${question.text}`, question.buttons);
+  return state;
+}
+
+async function sendFinalCard(env: Env, state: WorkState, _now: Date): Promise<WorkState> {
+  const guide = operationsOf(state).guide!;
+  const draft = guide.draft;
+  guide.current = undefined;
+  guide.returnToCard = false;
+  state.awaiting = undefined;
+  const name = draft.name!;
   const message = [
     "*New task — draft*",
-    `Name: ${escapeTelegramMarkdown(draft.name)}`,
+    `Name: ${escapeTelegramMarkdown(name)}`,
     `Due: ${draft.due ? formatDate(draft.due) : "none"}`,
     `Priority: ${draft.priority ?? "none"}`,
+    `Category: ${draft.category ? escapeTelegramMarkdown(draft.category) : "none"}`,
+    `Comments: ${draft.notes ? escapeTelegramMarkdown(draft.notes) : "none"}`,
     "",
-    byAi ? "Nothing is saved until you tap ✅ Save." : "Drafted without AI from your own words. Nothing is saved until you tap ✅ Save; tap ✏️ Edit to correct it.",
+    "Nothing is saved until you tap ✅ Save. Tap ✏️ Edit to change a detail.",
   ].join("\n");
-  return sendCard(env, state, { kind: "create", ...draft }, message, `New task: ${draft.name}`);
+  return sendCard(env, state, { kind: "create", ...draft, name }, message, `New task: ${name}`);
+}
+
+/** Martin's typed answer to the current question. An answer that can't be read is asked again; nothing advances on a guess. */
+export async function handleTaskFieldReply(env: Env, state: WorkState, text: string, now: Date = new Date()): Promise<WorkState> {
+  const guide = state.operations?.guide;
+  const field = guide?.current;
+  if (!guide || !field) {
+    state.awaiting = undefined;
+    await sendHatMessage(env, target(state), "I'm not waiting for a task detail any more. Start again with \"add …\".");
+    return state;
+  }
+  const today = localDate(now, taskTimeZone(env));
+  const skip = SKIP_WORDS.test(text);
+  switch (field) {
+    case "name": {
+      const name = extractQuoted(text).quoted ?? tidy(text.replace(COMMAND_WORD, ""));
+      if (!name) return ask(env, state, field, "I didn't catch a name. ");
+      guide.draft.name = name.slice(0, 200);
+      break;
+    }
+    case "due": {
+      if (skip) {
+        guide.draft.due = undefined;
+        break;
+      }
+      const due = parseDue(text, today).due;
+      if (!due) return ask(env, state, field, "I didn't catch a date. ");
+      guide.draft.due = due;
+      break;
+    }
+    case "priority": {
+      if (skip) {
+        guide.draft.priority = undefined;
+        break;
+      }
+      const priority = parsePriority(text).priority;
+      if (!priority) return ask(env, state, field, "I didn't catch that. ");
+      guide.draft.priority = priority;
+      break;
+    }
+    case "category": {
+      if (skip) {
+        guide.draft.category = undefined;
+        break;
+      }
+      const category = parseCategory(text).category;
+      if (!category) return ask(env, state, field, "That isn't one of the categories. ");
+      guide.draft.category = category;
+      break;
+    }
+    case "notes":
+      guide.draft.notes = skip ? undefined : text.trim().slice(0, 2000) || undefined;
+      break;
+  }
+  return settled(env, state, field, now);
+}
+
+/** Records a detail as answered and moves on: back to the draft after an edit, else to the next question. */
+async function settled(env: Env, state: WorkState, field: TaskField, now: Date): Promise<WorkState> {
+  const guide = operationsOf(state).guide!;
+  if (!guide.asked.includes(field)) guide.asked.push(field);
+  guide.current = undefined;
+  return guide.returnToCard ? sendFinalCard(env, state, now) : askNext(env, state, now);
+}
+
+/** A tap on a question's button (due_/pri_/cat_/notes_), the ✏️ menu (ed_) or ❌ on a question. */
+async function handleGuideTap(env: Env, state: WorkState, value: string, now: Date): Promise<WorkState> {
+  const guide = operationsOf(state).guide;
+  if (!guide) {
+    await sendHatMessage(env, target(state), "This question has already been answered. Nothing was changed.");
+    return state;
+  }
+  if (value === "cancel") {
+    operationsOf(state).guide = undefined;
+    state.awaiting = undefined;
+    state.stage = "cancelled";
+    await sendHatMessage(env, target(state), "Cancelled. Nothing was saved.");
+    return state;
+  }
+  if (value.startsWith("ed_")) {
+    const field = value.slice(3) as TaskField;
+    if (!FIELD_ORDER.includes(field) || operationsOf(state).pendingTask || guide.current) {
+      await sendHatMessage(env, target(state), "That edit button is out of date. Nothing was changed.");
+      return state;
+    }
+    guide.returnToCard = true;
+    return ask(env, state, field);
+  }
+  const [kind, choice] = [value.slice(0, value.indexOf("_")), value.slice(value.indexOf("_") + 1)];
+  const field: TaskField | undefined = ({ due: "due", pri: "priority", cat: "category", notes: "notes" } as const)[kind as "due"];
+  if (!field || guide.current !== field) {
+    await sendHatMessage(env, target(state), "That question has already been answered. Nothing was changed.");
+    return state;
+  }
+  const today = localDate(now, taskTimeZone(env));
+  if (field === "due") {
+    const dates: Record<string, string | undefined> = { today, tomorrow: addDays(today, 1), week: addDays(today, 7), none: undefined };
+    if (!(choice in dates)) return state;
+    guide.draft.due = dates[choice];
+  } else if (field === "priority") {
+    guide.draft.priority = PRIORITIES.find((p) => p === choice);
+  } else if (field === "category") {
+    guide.draft.category = choice === "skip" ? undefined : TASK_CATEGORIES[Number(choice)];
+  } else {
+    guide.draft.notes = undefined;
+  }
+  state.awaiting = undefined;
+  return settled(env, state, field, now);
 }
 
 const OPEN_FILTER = { and: ["Done", "Archived"].map((status) => ({ property: "Status", status: { does_not_equal: status } })) };
@@ -301,7 +513,7 @@ export async function handleUpdateTaskRequest(env: Env, state: WorkState, text: 
 /** ✏️'s reply: Martin's corrected wording, redrafted by the same Action's entry. */
 export async function handleTaskEditReply(env: Env, state: WorkState, text: string): Promise<WorkState> {
   state.awaiting = undefined;
-  return state.actionName === "update_task" ? handleUpdateTaskRequest(env, state, text) : handleAddTaskRequest(env, state, text);
+  return handleUpdateTaskRequest(env, state, text);
 }
 
 function propertiesFor(pending: PendingTask): NotionProperties {
@@ -312,6 +524,8 @@ function propertiesFor(pending: PendingTask): NotionProperties {
     props["Source"] = select("Telegram");
     if (pending.due) props["Due"] = { date: { start: pending.due } };
     if (pending.priority) props["Priority"] = select(pending.priority);
+    if (pending.category) props["Category"] = select(pending.category);
+    if (pending.notes) props["Notes"] = richText(pending.notes);
     return props;
   }
   if (pending.changes.status) props["Status"] = { status: { name: pending.changes.status } };
@@ -328,6 +542,10 @@ function readBackDifferences(page: NotionPage, pending: PendingTask): string[] {
   if (want.status && row.status !== want.status) diffs.push("Status");
   if (want.due && row.due !== want.due) diffs.push("Due");
   if (want.priority && row.priority !== want.priority) diffs.push("Priority");
+  if (pending.kind === "create") {
+    if (pending.category && page.properties?.["Category"]?.select?.name !== pending.category) diffs.push("Category");
+    if (pending.notes && plainText(page.properties?.["Notes"]).trim() !== pending.notes.trim()) diffs.push("Comments");
+  }
   return diffs;
 }
 
@@ -335,14 +553,30 @@ function readBackDifferences(page: NotionPage, pending: PendingTask): string[] {
  * Martin's ✅ / ✏️ / ❌ on a task card -- the only code path that writes to
  * the Tasks database. The staged draft is consumed first, so a second tap is a no-op.
  */
-export async function handleTaskCardTap(env: Env, state: WorkState, approved: boolean, value?: string): Promise<WorkState> {
+export async function handleTaskCardTap(env: Env, state: WorkState, approved: boolean, value?: string, now: Date = new Date()): Promise<WorkState> {
+  if (value && value !== "approve" && value !== "reject" && value !== "edit") return handleGuideTap(env, state, value, now);
   const pending = state.operations?.pendingTask;
   const stagedSummary = state.pendingActionSummary;
   operationsOf(state).pendingTask = undefined;
   state.pendingActionSummary = undefined;
+  // Save or Cancel ends the guided add; ✏️ keeps it for the detail being changed.
+  if (value !== "edit") operationsOf(state).guide = undefined;
 
   if (!pending) {
     await sendHatMessage(env, target(state), "There's no pending task on this card any more. Nothing was changed.");
+    return state;
+  }
+  if (value === "edit" && pending.kind === "create") {
+    // Keep the draft: Martin picks the one detail to change, answers it, and gets the draft back.
+    const guide = (operationsOf(state).guide ??= { draft: { ...pending }, asked: [...FIELD_ORDER] });
+    guide.draft = { name: pending.name, due: pending.due, priority: pending.priority, category: pending.category, notes: pending.notes };
+    state.stage = "awaiting_task_edit";
+    const b = (text: string, field: TaskField): InlineButton => ({ text, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:ed_${field}` });
+    await sendHatMessage(env, target(state), "What do you want to change?", [
+      [b("Name", "name"), b("Due date", "due"), b("Priority", "priority")],
+      [b("Category", "category"), b("Comments", "notes")],
+      cancelRow(state.workId),
+    ]);
     return state;
   }
   if (value === "edit") {
