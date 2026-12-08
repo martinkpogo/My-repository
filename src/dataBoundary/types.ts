@@ -60,6 +60,7 @@ export type SemanticTaskId =
   | "operations.intake_classification"
   | "operations.hat_action_decision"
   | "operations.task_draft"
+  | "operations.task_import"
   | "business_development.intake_classification"
   | "business_development.hat_action_decision"
   // qualify_opportunity's real evidence-sufficiency judgment (and its

@@ -8,7 +8,7 @@ import { sendHatMessage, type HatMessageTarget, type InlineButton } from "../../
 import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { localDate, taskTimeZone, toOpenTask } from "./taskManager";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
-import type { OperationsWorkState, PendingTask, TaskDraft, TaskField } from "./operationsState";
+import type { OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
 
 /**
  * Task Manager, Stage 2 (Martin, 2026-12-08): add a task and change a task,
@@ -258,18 +258,18 @@ export function matchTask<T extends { name: string }>(tasks: T[], reference: str
   return partial.length === 1 ? { match: partial[0], candidates: partial } : { candidates: partial };
 }
 
-function cardButtons(workId: string): InlineButton[][] {
+function cardButtons(workId: string, importing = false): InlineButton[][] {
   return [
     [
       { text: "✅ Save", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:approve` },
       { text: "✏️ Edit", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:edit` },
-      { text: "❌ Cancel", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:reject` },
+      { text: importing ? "❌ Skip" : "❌ Cancel", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:reject` },
     ],
   ];
 }
 
 async function sendCard(env: Env, state: WorkState, pending: PendingTask, message: string, label: string): Promise<WorkState> {
-  const buttons = cardButtons(state.workId);
+  const buttons = cardButtons(state.workId, Boolean(state.operations?.importQueue));
   operationsOf(state).pendingTask = pending;
   state.stage = "awaiting_task_approval";
   state.pendingActionSummary = { label, message, buttons, createdAt: new Date().toISOString() };
@@ -300,8 +300,31 @@ function cancelRow(workId: string): InlineButton[] {
   return [{ text: "❌ Cancel", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:cancel` }];
 }
 
-function questionFor(field: TaskField, workId: string): { text: string; buttons: InlineButton[][] } {
+/**
+ * One question and its buttons. With `forAll` (an import with tasks still to
+ * come) each question also offers "All: …" buttons that answer it for this
+ * task and every remaining one (Martin, 2026-12-08).
+ */
+function questionFor(field: TaskField, workId: string, forAll = false): { text: string; buttons: InlineButton[][] } {
   const b = (text: string, value: string): InlineButton => ({ text, callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:${value}` });
+  const one = questionForOne(field, workId, b);
+  if (!forAll) return one;
+  const all: Record<TaskField, InlineButton[][]> = {
+    name: [],
+    due: [[b("No date for all", "due_none_all")]],
+    priority: [[b("All: High", "pri_High_all"), b("All: Medium", "pri_Medium_all"), b("All: Low", "pri_Low_all")], [b("Skip for all", "pri_skip_all")]],
+    category: [
+      [b("All: Africon", "cat_0_all"), b("All: Freelance", "cat_1_all"), b("All: Client work", "cat_2_all")],
+      [b("All: Admin & follow-up", "cat_3_all"), b("All: Personal", "cat_4_all")],
+      [b("Skip for all", "cat_skip_all")],
+    ],
+    notes: [[b("Skip for all", "notes_skip_all")]],
+  };
+  // The extra rows go just above Cancel, which stays last.
+  return { text: one.text, buttons: [...one.buttons.slice(0, -1), ...all[field], ...one.buttons.slice(-1)] };
+}
+
+function questionForOne(field: TaskField, workId: string, b: (text: string, value: string) => InlineButton): { text: string; buttons: InlineButton[][] } {
   switch (field) {
     case "name":
       return { text: "What's the task?", buttons: [cancelRow(workId)] };
@@ -340,7 +363,8 @@ async function ask(env: Env, state: WorkState, field: TaskField, prefix = ""): P
   guide.current = field;
   state.awaiting = "task_field";
   state.stage = "awaiting_task_detail";
-  const question = questionFor(field, state.workId);
+  const queue = state.operations?.importQueue;
+  const question = questionFor(field, state.workId, Boolean(queue && queue.remaining.length > 0));
   await sendHatMessage(env, target(state), `${prefix}${question.text}`, question.buttons);
   return state;
 }
@@ -436,10 +460,16 @@ async function handleGuideTap(env: Env, state: WorkState, value: string, now: Da
     return state;
   }
   if (value === "cancel") {
+    const queue = operationsOf(state).importQueue;
     operationsOf(state).guide = undefined;
+    operationsOf(state).importQueue = undefined;
     state.awaiting = undefined;
     state.stage = "cancelled";
-    await sendHatMessage(env, target(state), "Cancelled. Nothing was saved.");
+    await sendHatMessage(
+      env,
+      target(state),
+      queue ? `Stopped. ${savedLine(queue)} The rest were not added.` : "Cancelled. Nothing was saved.",
+    );
     return state;
   }
   if (value.startsWith("ed_")) {
@@ -451,7 +481,9 @@ async function handleGuideTap(env: Env, state: WorkState, value: string, now: Da
     guide.returnToCard = true;
     return ask(env, state, field);
   }
-  const [kind, choice] = [value.slice(0, value.indexOf("_")), value.slice(value.indexOf("_") + 1)];
+  const forAll = value.endsWith("_all");
+  const body = forAll ? value.slice(0, -4) : value;
+  const [kind, choice] = [body.slice(0, body.indexOf("_")), body.slice(body.indexOf("_") + 1)];
   const field: TaskField | undefined = ({ due: "due", pri: "priority", cat: "category", notes: "notes" } as const)[kind as "due"];
   if (!field || guide.current !== field) {
     await sendHatMessage(env, target(state), "That question has already been answered. Nothing was changed.");
@@ -468,6 +500,11 @@ async function handleGuideTap(env: Env, state: WorkState, value: string, now: Da
     guide.draft.category = choice === "skip" ? undefined : TASK_CATEGORIES[Number(choice)];
   } else {
     guide.draft.notes = undefined;
+  }
+  const queue = operationsOf(state).importQueue;
+  if (forAll && queue) {
+    if (!queue.sameForAll.fields.includes(field)) queue.sameForAll.fields.push(field);
+    queue.sameForAll.values[field] = guide.draft[field] as never;
   }
   state.awaiting = undefined;
   return settled(env, state, field, now);
@@ -593,6 +630,10 @@ export async function handleTaskCardTap(env: Env, state: WorkState, approved: bo
   }
   if (!approved) {
     state.stage = "cancelled";
+    if (state.operations?.importQueue) {
+      await sendHatMessage(env, target(state), `Skipped: ${escapeTelegramMarkdown(pending.name)}`);
+      return advanceImport(env, state, false, now);
+    }
     await sendHatMessage(env, target(state), pending.kind === "create" ? "Cancelled. Nothing was saved." : `Cancelled. ${escapeTelegramMarkdown(pending.name)} is unchanged.`);
     return state;
   }
@@ -664,7 +705,7 @@ export async function handleTaskCardTap(env: Env, state: WorkState, approved: bo
       workId: state.workId,
     });
     await sendHatMessage(env, target(state), `⚠️ I saved it, but reading it back did not match on: ${diffs.join(", ")}. Please check the task in Notion. I won't write it again.`);
-    return state;
+    return state.operations?.importQueue ? advanceImport(env, state, true, now) : state;
   }
   await logActivity(env, {
     entry: pending.kind === "create" ? "Task added" : "Task changed",
@@ -675,5 +716,55 @@ export async function handleTaskCardTap(env: Env, state: WorkState, approved: bo
     workId: state.workId,
   });
   await sendHatMessage(env, target(state), pending.kind === "create" ? `✅ Saved: ${escapeTelegramMarkdown(pending.name)}` : `✅ Updated: ${escapeTelegramMarkdown(pending.name)}`);
-  return state;
+  return state.operations?.importQueue ? advanceImport(env, state, true, now) : state;
+}
+
+// --- tasks from a Google Sheet or Doc (Stage 3b) ------------------------------
+
+function savedLine(queue: TaskImportQueue): string {
+  return `Saved ${queue.saved} of ${queue.total} task${queue.total === 1 ? "" : "s"}.`;
+}
+
+/**
+ * Starts going through tasks found in a file: each one keeps what the file
+ * gave (name, and a date if it had one) and is asked the rest, then shown
+ * for ✅. Writes nothing. Called by taskImport.ts once the file is read.
+ */
+export async function startTaskImport(env: Env, state: WorkState, items: TaskDraft[], intro: string, now: Date = new Date()): Promise<WorkState> {
+  operationsOf(state).importQueue = { remaining: [...items], total: items.length, done: 0, saved: 0, sameForAll: { fields: [], values: {} } };
+  await sendHatMessage(env, target(state), intro);
+  return nextImported(env, state, now);
+}
+
+async function nextImported(env: Env, state: WorkState, now: Date): Promise<WorkState> {
+  const queue = operationsOf(state).importQueue!;
+  const item = queue.remaining.shift();
+  if (!item) {
+    operationsOf(state).importQueue = undefined;
+    operationsOf(state).guide = undefined;
+    state.awaiting = undefined;
+    state.stage = "complete";
+    await sendHatMessage(env, target(state), `Done. ${savedLine(queue)}`);
+    return state;
+  }
+  const draft: TaskDraft = { ...item };
+  for (const field of queue.sameForAll.fields) {
+    if (draft[field] === undefined) draft[field] = queue.sameForAll.values[field] as never;
+  }
+  const asked = FIELD_ORDER.filter((field) => draft[field] !== undefined || queue.sameForAll.fields.includes(field));
+  operationsOf(state).guide = { draft, asked };
+  const position = queue.total - queue.remaining.length;
+  await sendHatMessage(
+    env,
+    target(state),
+    `*Task ${position} of ${queue.total}:* ${escapeTelegramMarkdown(draft.name ?? "(no name)")}${draft.due ? ` · ${formatDate(draft.due)}` : ""}`,
+  );
+  return askNext(env, state, now);
+}
+
+async function advanceImport(env: Env, state: WorkState, saved: boolean, now: Date): Promise<WorkState> {
+  const queue = operationsOf(state).importQueue!;
+  queue.done += 1;
+  if (saved) queue.saved += 1;
+  return nextImported(env, state, now);
 }

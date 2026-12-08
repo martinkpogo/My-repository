@@ -1,0 +1,293 @@
+import type { Env, WorkState } from "../../types";
+import { generate } from "../../ai";
+import { getGovernance } from "../../governance";
+import { extractDocText, getValidGoogleAccessToken, listAuthorizedGoogleAccounts } from "../../googleOAuth";
+import { parseGoogleFileLink } from "../../handoffSources";
+import { sendHatMessage, type HatMessageTarget } from "../../telegram";
+import { escapeTelegramMarkdown } from "../../runtime/workStatus";
+import { localDate, taskTimeZone } from "./taskManager";
+import { TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import { parseDue, startTaskImport } from "./taskWrites";
+import type { TaskDraft } from "./operationsState";
+
+/**
+ * Task Manager, Stage 3b (Martin, 2026-12-08): tasks from a Google Sheet or
+ * Doc Martin names by link.
+ *
+ *  - Only the linked file is read, read-only, with the existing Google
+ *    authorization (no scope change, no watch, no comment, no write to the file).
+ *  - The AI (`operations.task_import`) picks out the tasks; if it is blocked or
+ *    returns nothing usable, fixed rules read the sheet's date and title
+ *    columns (or a Doc's bullet and dated lines).
+ *  - Each task found then goes through the guided questions and is saved only
+ *    on Martin's ✅ (taskWrites.ts startTaskImport).
+ */
+
+/** At most this many tasks are taken from one file. */
+export const MAX_IMPORTED_TASKS = 25;
+/** At most this much of the file is sent to the AI. */
+const MAX_AI_CHARS = 12_000;
+
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+function addDays(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function validIso(y: number, m: number, d: number): string | undefined {
+  const iso = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const date = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : undefined;
+}
+
+/**
+ * A date written in a calendar cell: 2026-12-10, 10/12/2026 (day first, as in
+ * Ghana), "December 10, 2026", "10 December 2026", or anything parseDue reads
+ * ("10 Dec", "Friday"). Pure.
+ */
+export function parseCellDate(cell: string, today: string): string | undefined {
+  const text = cell.trim();
+  if (!text) return undefined;
+  let m = text.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  if (m) return validIso(Number(m[1]), Number(m[2]), Number(m[3]));
+  m = text.match(/\b(\d{1,2})[/.](\d{1,2})[/.](\d{2,4})\b/);
+  if (m) {
+    const year = Number(m[3]) < 100 ? 2000 + Number(m[3]) : Number(m[3]);
+    return validIso(year, Number(m[2]), Number(m[1]));
+  }
+  m = text.match(/\b([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i);
+  if (m) {
+    const month = MONTH_NAMES.findIndex((n) => n.startsWith(m![1]!.toLowerCase().slice(0, 3)));
+    if (month >= 0) return validIso(Number(m[3]), month + 1, Number(m[2]));
+  }
+  m = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)\.?,?\s+(\d{4})\b/i);
+  if (m) {
+    const month = MONTH_NAMES.findIndex((n) => n.startsWith(m![2]!.toLowerCase().slice(0, 3)));
+    if (month >= 0) return validIso(Number(m[3]), month + 1, Number(m[1]));
+  }
+  return parseDue(text, today).due;
+}
+
+export interface ImportWindow {
+  from: string;
+  to: string;
+  label: string;
+}
+
+/** The period Martin asked for ("this week", "next week", "this month", "next 10 days"); the next 14 days if none. Pure. */
+export function parseImportWindow(text: string, today: string): ImportWindow {
+  const dow = new Date(`${today}T00:00:00Z`).getUTCDay(); // 0 = Sunday
+  const toSunday = (7 - dow) % 7;
+  if (/\bnext\s+week\b/i.test(text)) {
+    const monday = addDays(today, toSunday + 1);
+    return { from: monday, to: addDays(monday, 6), label: "next week" };
+  }
+  if (/\bthis\s+week\b/i.test(text)) return { from: today, to: addDays(today, toSunday), label: "this week" };
+  if (/\btoday\b/i.test(text)) return { from: today, to: today, label: "today" };
+  if (/\btomorrow\b/i.test(text)) return { from: addDays(today, 1), to: addDays(today, 1), label: "tomorrow" };
+  if (/\bnext\s+month\b/i.test(text)) {
+    const [y, m] = today.split("-").map(Number) as [number, number];
+    const first = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+    const [ny, nm] = first.split("-").map(Number) as [number, number];
+    const last = addDays(nm === 12 ? `${ny + 1}-01-01` : `${ny}-${String(nm + 1).padStart(2, "0")}-01`, -1);
+    return { from: first, to: last, label: "next month" };
+  }
+  if (/\bthis\s+month\b/i.test(text)) {
+    const [y, m] = today.split("-").map(Number) as [number, number];
+    const last = addDays(m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`, -1);
+    return { from: today, to: last, label: "this month" };
+  }
+  const days = text.match(/\bnext\s+(\d{1,3})\s+days?\b/i);
+  if (days) return { from: today, to: addDays(today, Math.max(0, Number(days[1]) - 1)), label: `the next ${days[1]} days` };
+  return { from: today, to: addDays(today, 13), label: "the next 2 weeks" };
+}
+
+const DATE_HEADER = /\b(date|day|when|due|publish|posting|schedule|deadline)\b/i;
+const TITLE_HEADER = /\b(title|post|content|topic|caption|task|idea|description|theme|copy|subject|headline|activity)\b/i;
+const PLATFORM_HEADER = /\b(platform|channel|network|social)\b/i;
+
+function clean(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function shortName(text: string): string {
+  const one = clean(text);
+  return one.length > 120 ? `${one.slice(0, 117).trimEnd()}…` : one;
+}
+
+/**
+ * The no-AI reading of a sheet: the first row with text is the header; the
+ * date column is the one headed like a date (else the one with most dates);
+ * the name is the title-like column, prefixed with the platform when there is
+ * a platform column. Rows with no name are left out. Pure.
+ */
+export function tasksFromSheetRows(rows: string[][], today: string): TaskDraft[] {
+  const headerIndex = rows.findIndex((row) => row.some((cell) => clean(cell ?? "")));
+  if (headerIndex < 0) return [];
+  const header = rows[headerIndex]!.map((cell) => clean(cell ?? ""));
+  const body = rows.slice(headerIndex + 1);
+  const width = Math.max(header.length, ...body.map((r) => r.length));
+  const columns = Array.from({ length: width }, (_, i) => i);
+  const dateCount = (i: number) => body.filter((r) => parseCellDate(r[i] ?? "", today) !== undefined).length;
+
+  let dateCol = columns.find((i) => DATE_HEADER.test(header[i] ?? ""));
+  if (dateCol === undefined) {
+    const best = columns.reduce((a, b) => (dateCount(b) > dateCount(a) ? b : a), 0);
+    dateCol = dateCount(best) > 0 ? best : undefined;
+  }
+  const platformCol = columns.find((i) => i !== dateCol && PLATFORM_HEADER.test(header[i] ?? ""));
+  let titleCol = columns.find((i) => i !== dateCol && i !== platformCol && TITLE_HEADER.test(header[i] ?? ""));
+  if (titleCol === undefined) {
+    const textCount = (i: number) => body.filter((r) => clean(r[i] ?? "") && parseCellDate(r[i] ?? "", today) === undefined).length;
+    const candidates = columns.filter((i) => i !== dateCol && i !== platformCol);
+    titleCol = candidates.reduce<number | undefined>((a, b) => (a === undefined || textCount(b) > textCount(a) ? b : a), undefined);
+  }
+  if (titleCol === undefined) return [];
+
+  const tasks: TaskDraft[] = [];
+  for (const row of body) {
+    const title = clean(row[titleCol] ?? "");
+    if (!title) continue;
+    const platform = platformCol !== undefined ? clean(row[platformCol] ?? "") : "";
+    const due = dateCol !== undefined ? parseCellDate(row[dateCol] ?? "", today) : undefined;
+    tasks.push({ name: shortName(platform ? `${platform}: ${title}` : title), due });
+  }
+  return tasks;
+}
+
+/** The no-AI reading of a Doc: bullet or numbered lines, and lines with a date in them. Pure. */
+export function tasksFromDocText(text: string, today: string): TaskDraft[] {
+  const tasks: TaskDraft[] = [];
+  for (const raw of text.split("\n")) {
+    const line = clean(raw);
+    if (!line || line.length > 300) continue;
+    const bullet = /^(?:[-*•▪◦]|\d{1,3}[.)]|\[\s?[x ]?\s?\])\s+/i.exec(line);
+    const due = parseCellDate(line, today);
+    if (!bullet && !due) continue;
+    const name = shortName(line.replace(/^(?:[-*•▪◦]|\d{1,3}[.)]|\[\s?[x ]?\s?\])\s+/i, ""));
+    if (name) tasks.push({ name, due });
+  }
+  return tasks;
+}
+
+/** Keeps dated tasks inside the window, and every undated one (it will be asked its date). Pure. */
+export function inWindow(tasks: TaskDraft[], window: ImportWindow): TaskDraft[] {
+  return tasks.filter((t) => t.due === undefined || (t.due >= window.from && t.due <= window.to));
+}
+
+interface AiImport {
+  tasks?: unknown;
+}
+
+/** Validates the AI's list; malformed entries are dropped, never written. Pure. */
+export function acceptAiImport(raw: AiImport | null): TaskDraft[] | null {
+  if (!raw || !Array.isArray(raw.tasks)) return null;
+  const tasks: TaskDraft[] = [];
+  for (const item of raw.tasks as unknown[]) {
+    if (!item || typeof item !== "object") continue;
+    const { name, due } = item as { name?: unknown; due?: unknown };
+    if (typeof name !== "string" || !clean(name) || clean(name).length > 200) continue;
+    const iso = typeof due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(due) ? validIso(Number(due.slice(0, 4)), Number(due.slice(5, 7)), Number(due.slice(8, 10))) : undefined;
+    tasks.push({ name: shortName(name), due: iso });
+  }
+  return tasks.length > 0 ? tasks : null;
+}
+
+type FileRead = { ok: true; kind: "sheet"; rows: string[][] } | { ok: true; kind: "doc"; text: string } | { ok: false; reason: string };
+
+/** Reads the one linked file, read-only, with whichever authorized Google account can open it. */
+async function readLinkedFile(env: Env, fileType: "google_doc" | "google_sheet", fileId: string): Promise<FileRead> {
+  let accounts: string[];
+  try {
+    accounts = await listAuthorizedGoogleAccounts(env);
+  } catch (err) {
+    console.error("Task Manager import: listing Google accounts failed", err);
+    accounts = [];
+  }
+  if (accounts.length === 0) return { ok: false, reason: "No Google account is connected to the worker, so I can't open that file." };
+  for (const account of accounts) {
+    const token = await getValidGoogleAccessToken(env, account);
+    if (!token) continue;
+    const url =
+      fileType === "google_sheet"
+        ? `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}/values/A1:Z1000`
+        : `https://docs.googleapis.com/v1/documents/${encodeURIComponent(fileId)}`;
+    let res: Response;
+    try {
+      res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    } catch (err) {
+      console.error("Task Manager import: file read failed", err);
+      continue;
+    }
+    if (!res.ok) continue; // This account can't open it: try the next one.
+    try {
+      const data = (await res.json()) as any;
+      return fileType === "google_sheet" ? { ok: true, kind: "sheet", rows: (data.values ?? []) as string[][] } : { ok: true, kind: "doc", text: extractDocText(data) };
+    } catch {
+      continue;
+    }
+  }
+  return { ok: false, reason: "None of the connected Google accounts could open that file. Check it's shared with the account the worker uses." };
+}
+
+function target(state: WorkState): HatMessageTarget {
+  return { chatId: state.chatId, threadId: state.threadId, hat: TASK_MANAGER_HAT_NAME, workId: state.workId };
+}
+
+async function stop(env: Env, state: WorkState, message: string): Promise<WorkState> {
+  state.stage = "cancelled";
+  await sendHatMessage(env, target(state), message);
+  return state;
+}
+
+/** import_tasks' entry: read the linked file, find the tasks in the period asked, and start the guided questions. Writes nothing. */
+export async function handleImportTasksRequest(env: Env, state: WorkState, text: string, now: Date = new Date()): Promise<WorkState> {
+  if (!env.TASKS_DATA_SOURCE_ID) return stop(env, state, "The Tasks database isn't configured for this worker (TASKS_DATA_SOURCE_ID is missing), so nothing was read.");
+  if (!(await getGovernance(env, TASK_MANAGER_DEFINITION_PAGE_ID, "Operations — Task Manager"))) {
+    return stop(env, state, "I couldn't read the Task Manager's definition in Notion (Operations — Task Manager), so nothing was read. Try again shortly.");
+  }
+  const link = text.match(/https?:\/\/docs\.google\.com\/\S+/i)?.[0]?.replace(/[)>.,]+$/, "");
+  const parsed = link ? parseGoogleFileLink(link) : { ok: false as const, reason: "no link" };
+  if (!parsed.ok) {
+    return stop(env, state, "I need a direct Google Sheet or Doc link (docs.google.com/spreadsheets/d/… or /document/d/…). Nothing was read.");
+  }
+  const today = localDate(now, taskTimeZone(env));
+  const window = parseImportWindow(text.replace(link!, " "), today);
+
+  const file = await readLinkedFile(env, parsed.fileType, parsed.fileId);
+  if (!file.ok) return stop(env, state, `${file.reason} Nothing was added.`);
+  const fileText = file.kind === "sheet" ? file.rows.map((r) => r.map((c) => clean(c ?? "")).join("\t")).join("\n") : file.text;
+  if (!fileText.trim()) return stop(env, state, "That file is empty, so there are no tasks to add.");
+
+  let raw: AiImport | null = null;
+  try {
+    raw = await generate<AiImport>(env, {
+      taskId: "operations.task_import",
+      mode: "json",
+      parts: {
+        persona: [
+          `You pick out the tasks in one of Martin's ${file.kind === "sheet" ? "spreadsheet calendars (rows are tab-separated)" : "documents"}.`,
+          `Today is ${today}. He wants the tasks for ${window.label} (${window.from} to ${window.to}).`,
+          'Reply with JSON only: {"tasks": [{"name": string, "due": "YYYY-MM-DD" or null}]}.',
+          "One task per item to do (e.g. one per post in a content calendar). name: short, in the file's own words (include the platform if the file has one). due: the item's date if the file gives one. Do not invent items or dates.",
+        ].join("\n"),
+        situation: fileText.slice(0, MAX_AI_CHARS),
+      },
+      light: true,
+    });
+  } catch (err) {
+    console.error("Task Manager import: AI read failed; reading by rules", err);
+  }
+  const found = acceptAiImport(raw) ?? (file.kind === "sheet" ? tasksFromSheetRows(file.rows, today) : tasksFromDocText(file.text, today));
+  const tasks = inWindow(found, window);
+  if (tasks.length === 0) {
+    return stop(env, state, `I didn't find any tasks for ${window.label} in that file. Nothing was added.`);
+  }
+  const taken = tasks.slice(0, MAX_IMPORTED_TASKS);
+  const list = taken.map((t, i) => `${i + 1}. ${escapeTelegramMarkdown(t.name ?? "")}`).join("\n");
+  const more = tasks.length > taken.length ? `\n\n(${tasks.length} found; taking the first ${taken.length}.)` : "";
+  const intro = `Found ${taken.length} task${taken.length === 1 ? "" : "s"} for ${window.label}:\n${list}${more}\n\nI'll go through them one at a time. Nothing is saved until you tap ✅ on each.`;
+  return startTaskImport(env, state, taken, intro, now);
+}

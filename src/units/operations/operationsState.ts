@@ -37,7 +37,23 @@ export interface TaskGuide {
   returnToCard?: boolean;
 }
 
+/**
+ * Tasks found in a Google Sheet or Doc (Stage 3b), gone through one at a time
+ * with the guided questions. `sameForAll` holds the answers Martin gave with a
+ * "same for all remaining" button: those details are not asked again.
+ */
+export interface TaskImportQueue {
+  /** The tasks not yet started, in order. */
+  remaining: TaskDraft[];
+  total: number;
+  /** How many have been finished (saved or skipped), and how many of those were saved. */
+  done: number;
+  saved: number;
+  sameForAll: { fields: TaskField[]; values: TaskDraft };
+}
+
 export interface OperationsWorkState {
   pendingTask?: PendingTask;
   guide?: TaskGuide;
+  importQueue?: TaskImportQueue;
 }

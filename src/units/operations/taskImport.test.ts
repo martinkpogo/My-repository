@@ -1,0 +1,286 @@
+import test from "node:test";
+import assert from "node:assert";
+import type { Env, WorkState } from "../../types";
+import { acceptAiImport, handleImportTasksRequest, inWindow, parseCellDate, parseImportWindow, tasksFromDocText, tasksFromSheetRows } from "./taskImport";
+import { handleTaskCardTap, handleTaskFieldReply } from "./taskWrites";
+import { taskCommandFor } from "./operationsManifest";
+import { TASK_MANAGER_DEFINITION_PAGE_ID } from "./taskManagerNames";
+
+/** Task Manager, Stage 3b: tasks from a Google Sheet or Doc. 2026-12-08 is a Tuesday. */
+
+const TODAY = "2026-12-08";
+const NOW = new Date(`${TODAY}T09:00:00Z`);
+const GROUP = -1004435157576;
+const TASKS_TOPIC = 2456;
+const TASKS_DS = "430cb004-e583-8142-820a-000bcf23eb55";
+const SHEET_ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd";
+const SHEET_LINK = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit#gid=0`;
+const DOC_LINK = `https://docs.google.com/document/d/${SHEET_ID}/edit`;
+
+function kv(seed: Record<string, string> = {}) {
+  const store = new Map(Object.entries(seed));
+  return {
+    get: async (k: string) => store.get(k) ?? null,
+    put: async (k: string, v: string) => void store.set(k, v),
+    delete: async (k: string) => void store.delete(k),
+    list: async ({ prefix }: { prefix?: string } = {}) => ({
+      keys: [...store.keys()].filter((k) => !prefix || k.startsWith(prefix)).map((name) => ({ name })),
+      list_complete: true,
+    }),
+  };
+}
+
+const TOKENS = JSON.stringify({ access_token: "g-token", refresh_token: "r", expires_at: Date.now() + 3_600_000 });
+
+function fakeEnv(overrides: Partial<Env> = {}): Env {
+  return {
+    MARTIN_TELEGRAM_USER_ID: "123456",
+    TELEGRAM_GROUP_CHAT_ID: String(GROUP),
+    TASKS_TOPIC_ID: String(TASKS_TOPIC),
+    TASKS_DATA_SOURCE_ID: TASKS_DS,
+    ACTIVITY_LOG_DATA_SOURCE_ID: "activity-log-ds",
+    TELEGRAM_BOT_TOKEN: "t",
+    NOTION_TOKEN: "t",
+    NOTION_VERSION: "2025-09-03",
+    STATE_KV: kv({
+      [`governance:${TASK_MANAGER_DEFINITION_PAGE_ID}`]: "task_manager:\n  purpose: test",
+      "google_oauth_tokens:martin": TOKENS,
+    }) as any,
+    ...overrides,
+  } as Env;
+}
+
+function workState(): WorkState {
+  return { workId: "w1", chatId: GROUP, threadId: TASKS_TOPIC, unit: "Operations", hat: "Task Manager", actionName: "import_tasks", stage: "new" } as WorkState;
+}
+
+interface Log {
+  urls: string[];
+  sends: { text: string; message_thread_id?: number; reply_markup?: any }[];
+  writes: { method: string; url: string; body: any }[];
+  googleWrites: number;
+}
+
+/** Google returns `google`; Notion echoes a saved row; the AI provider is refused, as a blocked call would be. */
+function mockFetch(t: any, google: (url: string) => Response): Log {
+  const log: Log = { urls: [], sends: [], writes: [], googleWrites: 0 };
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: any) => {
+    const u = String(url);
+    log.urls.push(u);
+    const body = init?.body ? JSON.parse(init.body) : undefined;
+    if (u.includes("api.telegram.org")) {
+      if (u.endsWith("/sendMessage")) log.sends.push(body);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }
+    if (u.includes("googleapis.com")) {
+      if ((init?.method ?? "GET") !== "GET") log.googleWrites += 1;
+      return google(u);
+    }
+    if (u.includes("api.notion.com")) {
+      const method = init?.method ?? "GET";
+      if (method !== "GET") log.writes.push({ method, url: u, body });
+      const name = body?.properties?.["Task name"]?.title?.[0]?.text?.content ?? "";
+      return new Response(
+        JSON.stringify({
+          id: "new-page",
+          parent: { type: "data_source_id", data_source_id: TASKS_DS },
+          properties: {
+            "Task name": { title: [{ plain_text: name }] },
+            Status: { status: { name: "Not started" } },
+            Due: { date: body?.properties?.Due?.date ?? null },
+            Priority: { select: body?.properties?.Priority?.select ?? null },
+            Category: { select: body?.properties?.Category?.select ?? null },
+            Notes: { rich_text: (body?.properties?.Notes?.rich_text ?? []).map((r: any) => ({ plain_text: r.text.content })) },
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    throw new Error(`blocked: ${u}`);
+  }) as any;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  return log;
+}
+
+const sheet = (rows: string[][]) => () => new Response(JSON.stringify({ values: rows }), { status: 200 });
+const taskWrites = (log: Log) => log.writes.filter((w) => w.body?.parent?.data_source_id === TASKS_DS);
+const buttonsOf = (m: { reply_markup?: any }) => (m.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => b.callback_data as string);
+const tap = (state: WorkState, value: string) => handleTaskCardTap(fakeEnv(), state, value === "approve", value, NOW);
+
+const CALENDAR = [
+  ["Date", "Platform", "Post", "Status"],
+  ["09/12/2026", "Instagram", "Behind the scenes reel", "Draft"],
+  ["10/12/2026", "LinkedIn", "Case study carousel", ""],
+  ["30/12/2026", "Instagram", "Year in review", ""],
+  ["", "", "", ""],
+];
+
+// --- pure parts --------------------------------------------------------------
+
+test("Task Manager S3b: a Sheet or Doc link names import_tasks, whatever words come with it", () => {
+  assert.strictEqual(taskCommandFor(`add tasks from ${SHEET_LINK} next week`), "import_tasks");
+  assert.strictEqual(taskCommandFor(DOC_LINK), "import_tasks");
+  assert.strictEqual(taskCommandFor("add https://example.com/x"), "add_task");
+});
+
+test("Task Manager S3b: calendar cell dates -- ISO, day-first slashes, written months, and weekday words", () => {
+  assert.strictEqual(parseCellDate("2026-12-10", TODAY), "2026-12-10");
+  assert.strictEqual(parseCellDate("10/12/2026", TODAY), "2026-12-10", "day first");
+  assert.strictEqual(parseCellDate("10/12/26", TODAY), "2026-12-10");
+  assert.strictEqual(parseCellDate("Thursday, December 10, 2026", TODAY), "2026-12-10");
+  assert.strictEqual(parseCellDate("10 December 2026", TODAY), "2026-12-10");
+  assert.strictEqual(parseCellDate("10 Dec", TODAY), "2026-12-10");
+  assert.strictEqual(parseCellDate("31/02/2026", TODAY), undefined);
+  assert.strictEqual(parseCellDate("Draft", TODAY), undefined);
+});
+
+test("Task Manager S3b: the period asked for, and the next 2 weeks by default", () => {
+  assert.deepStrictEqual(parseImportWindow("next week", TODAY), { from: "2026-12-14", to: "2026-12-20", label: "next week" });
+  assert.deepStrictEqual(parseImportWindow("this week", TODAY), { from: "2026-12-08", to: "2026-12-13", label: "this week" });
+  assert.deepStrictEqual(parseImportWindow("this month", TODAY), { from: "2026-12-08", to: "2026-12-31", label: "this month" });
+  assert.deepStrictEqual(parseImportWindow("next month", TODAY), { from: "2027-01-01", to: "2027-01-31", label: "next month" });
+  assert.deepStrictEqual(parseImportWindow("next 10 days", TODAY), { from: "2026-12-08", to: "2026-12-17", label: "the next 10 days" });
+  assert.deepStrictEqual(parseImportWindow("tasks please", TODAY), { from: "2026-12-08", to: "2026-12-21", label: "the next 2 weeks" });
+});
+
+test("Task Manager S3b: the no-AI sheet reading takes the date column and the post title, with the platform", () => {
+  assert.deepStrictEqual(tasksFromSheetRows(CALENDAR, TODAY), [
+    { name: "Instagram: Behind the scenes reel", due: "2026-12-09" },
+    { name: "LinkedIn: Case study carousel", due: "2026-12-10" },
+    { name: "Instagram: Year in review", due: "2026-12-30" },
+  ]);
+  // No recognisable headers: the date column is the one holding dates, the name the text column.
+  assert.deepStrictEqual(tasksFromSheetRows([["a", "b"], ["12 Dec", "Pay rent"], ["", "Call bank"]], TODAY), [
+    { name: "Pay rent", due: "2026-12-12" },
+    { name: "Call bank", due: undefined },
+  ]);
+  assert.deepStrictEqual(tasksFromSheetRows([], TODAY), []);
+});
+
+test("Task Manager S3b: the no-AI doc reading takes bullet and dated lines only", () => {
+  const doc = "Plan for December\n\n- Shoot product photos\n2. Write newsletter\nLaunch on 15/12/2026\nJust a paragraph of notes.\n";
+  assert.deepStrictEqual(tasksFromDocText(doc, TODAY), [
+    { name: "Shoot product photos", due: undefined },
+    { name: "Write newsletter", due: undefined },
+    { name: "Launch on 15/12/2026", due: "2026-12-15" },
+  ]);
+});
+
+test("Task Manager S3b: dated tasks outside the period are left out; undated ones stay to be asked", () => {
+  const window = parseImportWindow("this week", TODAY);
+  assert.deepStrictEqual(inWindow([{ name: "a", due: "2026-12-09" }, { name: "b", due: "2026-12-30" }, { name: "c" }], window), [{ name: "a", due: "2026-12-09" }, { name: "c" }]);
+});
+
+test("Task Manager S3b: an AI list is used only when well formed", () => {
+  assert.deepStrictEqual(acceptAiImport({ tasks: [{ name: "Reel", due: "2026-12-09" }, { name: "", due: null }, { name: "Post", due: "Friday" }, 7] }), [
+    { name: "Reel", due: "2026-12-09" },
+    { name: "Post", due: undefined },
+  ]);
+  assert.strictEqual(acceptAiImport({ tasks: [] }), null);
+  assert.strictEqual(acceptAiImport({ tasks: "x" }), null);
+  assert.strictEqual(acceptAiImport(null), null);
+});
+
+// --- the flow ----------------------------------------------------------------
+
+test("Task Manager S3b: a calendar link reads only that sheet, lists the tasks for the period, and starts the questions -- writing nothing", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  const state = await handleImportTasksRequest(fakeEnv(), workState(), `tasks from ${SHEET_LINK} this week`, NOW);
+  const googleCalls = log.urls.filter((u) => u.includes("googleapis.com"));
+  assert.deepStrictEqual(googleCalls, [`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/A1:Z1000`]);
+  assert.strictEqual(log.googleWrites, 0, "the file is only read");
+  const intro = log.sends.find((m) => m.text.includes("Found 2 tasks for this week"))!;
+  assert.ok(intro, "the list was sent");
+  assert.match(intro.text, /1\. Instagram: Behind the scenes reel\n2\. LinkedIn: Case study carousel/);
+  assert.ok(!intro.text.includes("Year in review"), "outside the period");
+  assert.match(log.sends.at(-2)!.text, /Task 1 of 2:\* Instagram: Behind the scenes reel · Wed, 9 Dec 2026/);
+  assert.match(log.sends.at(-1)!.text, /What priority\?/, "the date came from the calendar, so it isn't asked");
+  assert.ok(buttonsOf(log.sends.at(-1)!).includes("taskcard:w1:pri_High_all"), "same-for-all buttons are offered while tasks remain");
+  assert.strictEqual(state.awaiting, "task_field");
+  assert.strictEqual(taskWrites(log).length, 0);
+  assert.ok(log.sends.every((m) => m.message_thread_id === TASKS_TOPIC));
+});
+
+test("Task Manager S3b: each task is saved only on its own ✅; 'All:' answers are not asked again; ❌ skips one; a summary ends it", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
+  // Task 1: priority for all, category for all, comment typed for this one.
+  state = await tap(state, "pri_Medium_all");
+  state = await tap(state, "cat_1_all");
+  state = await handleTaskFieldReply(fakeEnv(), state, "use the new logo", NOW);
+  assert.match(log.sends.at(-1)!.text, /New task — draft[\s\S]*Priority: Medium[\s\S]*Category: Freelance[\s\S]*Comments: use the new logo/);
+  assert.ok(buttonsOf(log.sends.at(-1)!).includes("taskcard:w1:reject"));
+  assert.strictEqual(taskWrites(log).length, 0, "nothing before ✅");
+  state = await tap(state, "approve");
+  assert.strictEqual(taskWrites(log).length, 1);
+  assert.deepStrictEqual(taskWrites(log)[0]!.body.properties.Category, { select: { name: "Freelance" } });
+  // Task 2: only comments are asked now.
+  assert.match(log.sends.at(-2)!.text, /Task 2 of 3:\* LinkedIn: Case study carousel/);
+  assert.match(log.sends.at(-1)!.text, /Any comments\?/);
+  state = await tap(state, "notes_skip");
+  state = await tap(state, "reject");
+  assert.match(log.sends.at(-3)!.text, /Skipped: LinkedIn: Case study carousel/);
+  assert.strictEqual(taskWrites(log).length, 1, "a skipped task is not written");
+  // Task 3 (the last): no "All:" buttons, since nothing remains after it.
+  assert.ok(!buttonsOf(log.sends.at(-1)!).some((v: string) => v.endsWith("_all")));
+  state = await tap(state, "notes_skip");
+  state = await tap(state, "approve");
+  assert.strictEqual(taskWrites(log).length, 2);
+  // The "All:" answers given on task 1 reached task 3 without being asked again.
+  assert.deepStrictEqual(taskWrites(log)[1]!.body.properties.Priority, { select: { name: "Medium" } });
+  assert.deepStrictEqual(taskWrites(log)[1]!.body.properties.Category, { select: { name: "Freelance" } });
+  assert.match(log.sends.at(-1)!.text, /Done\. Saved 2 of 3 tasks\./);
+  assert.strictEqual(state.stage, "complete");
+  assert.strictEqual(state.operations?.importQueue, undefined);
+});
+
+test("Task Manager S3b: ❌ Cancel on a question stops the whole import, keeping what was saved", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
+  state = await tap(state, "pri_skip_all");
+  state = await tap(state, "cat_skip_all");
+  state = await tap(state, "notes_skip_all");
+  state = await tap(state, "approve");
+  // Task 2 has nothing left to ask, so it goes straight to its draft; cancel from its ✏️ menu.
+  assert.match(log.sends.at(-1)!.text, /New task — draft/);
+  state = await tap(state, "edit");
+  state = await tap(state, "cancel");
+  assert.match(log.sends.at(-1)!.text, /Stopped\. Saved 1 of 3 tasks\. The rest were not added\./);
+  assert.strictEqual(state.stage, "cancelled");
+  assert.strictEqual(taskWrites(log).length, 1);
+});
+
+test("Task Manager S3b: a Doc link reads that document and finds its task lines", async (t) => {
+  const doc = { body: { content: [{ paragraph: { elements: [{ textRun: { content: "- Shoot product photos\n" } }] } }, { paragraph: { elements: [{ textRun: { content: "Notes only\n" } }] } }] } };
+  const log = mockFetch(t, () => new Response(JSON.stringify(doc), { status: 200 }));
+  await handleImportTasksRequest(fakeEnv(), workState(), DOC_LINK, NOW);
+  assert.ok(log.urls.some((u) => u === `https://docs.googleapis.com/v1/documents/${SHEET_ID}`));
+  assert.ok(log.sends.some((m) => /Found 1 task for the next 2 weeks:\n1\. Shoot product photos/.test(m.text)));
+});
+
+test("Task Manager S3b: a file no connected account can open is reported, and nothing is added", async (t) => {
+  const log = mockFetch(t, () => new Response("{}", { status: 403 }));
+  const state = await handleImportTasksRequest(fakeEnv(), workState(), SHEET_LINK, NOW);
+  assert.strictEqual(state.stage, "cancelled");
+  assert.match(log.sends.at(-1)!.text, /None of the connected Google accounts could open that file/);
+  assert.strictEqual(taskWrites(log).length, 0);
+});
+
+test("Task Manager S3b: with no Google account connected, nothing is read", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  const env = fakeEnv({ STATE_KV: kv({ [`governance:${TASK_MANAGER_DEFINITION_PAGE_ID}`]: "x: y" }) as any });
+  const state = await handleImportTasksRequest(env, workState(), SHEET_LINK, NOW);
+  assert.strictEqual(state.stage, "cancelled");
+  assert.match(log.sends.at(-1)!.text, /No Google account is connected/);
+  assert.strictEqual(log.urls.filter((u) => u.includes("googleapis.com")).length, 0);
+});
+
+test("Task Manager S3b: nothing in the period says so, and nothing is added", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  const state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} next month`, NOW);
+  assert.strictEqual(state.stage, "cancelled");
+  assert.match(log.sends.at(-1)!.text, /didn't find any tasks for next month/);
+});
