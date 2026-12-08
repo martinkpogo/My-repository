@@ -1,4 +1,4 @@
-# Task Manager Unit — build brief (DRAFT, awaiting Martin's approval)
+# Operations Unit: Task Management — build brief (DRAFT, awaiting Martin's approval)
 
 Status: **draft for approval. No implementation may start until Martin approves this brief and resolves the blockers in §0.**
 Written: 2026-12-08, by Claude Code (Approach B, direct with Martin), from the decisions Martin made in the same session.
@@ -14,8 +14,8 @@ These were found while writing this brief. Each one needs Martin, not an agent.
 |---|---|---|---|
 | B1 | **"My Tasks" is not a writable database.** It is Notion's built-in cross-database "My Tasks" view: its view has an empty `dataSourceUrl` and filters "Assignee = me". The Notion API cannot create pages in it, and the worker reads/writes only through a data-source ID (`src/notion.ts` `queryDataSource` / `createPage`). | `notion-fetch view://b3f11bfc-c963-4a87-807a-c09225b4c096` → `"dataSourceUrl":""`; the view returned 0 rows. | **Resolved 2026-12-08:** a Notion task-type **Tasks** database was created (private, workspace top level, since Notion's Home page cannot hold databases): https://app.notion.com/p/430cb004e5838105a752e841eaf3069f, data source `430cb004-e583-8142-820a-000bcf23eb55`. Still to confirm in Stage 1: the worker's Notion integration has access to it. |
 | B2 | **Gmail as a task source sends email content to the AI provider.** The runtime has paused Sales email intake "by standing policy until an AI provider with an acceptable personal-data/training policy is available" (`src/router.ts:48`). Reading Gmail for tasks would cross the same provider/data-boundary policy. | `src/router.ts:48`; Gmail reaches the worker only via the Apps Script → `/email/webhook` path (`src/index.ts:128`). | Defer Gmail (Stage 3a) until Martin makes an explicit provider decision for this Unit. Stages 1, 2, 3b and 4 do not depend on it. |
-| B3 | **Hat definitions must live in Notion.** Hats load persona/governance live (`src/governance.ts` `getGovernance`, fail-closed); hard-coding them is forbidden. | `AGENTS.md` → "ENIG Runtime Architecture". | Martin (or Claude via Notion, with approval) creates a "Task Manager" Unit page and one Hat definition page ("Task Manager") under ENIG HQ / 2. Organization, matching the existing Unit pages. |
-| B4 | **New Unit = shared-file change.** Adding a Unit touches `src/types.ts` (Unit union), `src/units/registry.ts`, and `UNIT_TOPIC_MAP`. These are integration-owned (`docs/concurrent-development.md`). | `AGENTS.md` → "Concurrent development". | Announce the change; build it in one session on one branch; no parallel work on those files. |
+| B3 | **Hat definitions must live in Notion.** Hats load persona/governance live (`src/governance.ts` `getGovernance`, fail-closed); hard-coding them is forbidden. | `AGENTS.md` → "ENIG Runtime Architecture". | Martin (or Claude via Notion, with approval) creates an "Operations" Unit page (Specialization: Task Management) and one Hat definition page ("Operations — Task Manager") under ENIG HQ / 2. Organization, matching the existing Unit pages. Drafts agreed in session 2026-12-08. |
+| B4 | **Shared-file change.** Operations is already in the Unit union but has no manifest; giving it one touches `src/units/registry.ts` and `UNIT_TOPIC_MAP`. These are integration-owned (`docs/concurrent-development.md`). | `AGENTS.md` → "Concurrent development". | Announce the change; build it in one session on one branch; no parallel work on those files. |
 
 ---
 
@@ -25,8 +25,9 @@ Martin has no single place where tasks from chat and other sources are captured,
 
 ## 2. Approved design (decisions by Martin, 2026-12-08)
 
-1. **Placement:** a new **Task Manager** Unit, built on the Unit Manifest / Action Registry (the only sanctioned mechanism). It is an organizational Unit for Martin's own task management, not a client-delivery Unit.
-2. **Telegram topic:** "Task Manager", `message_thread_id` **2456** in the ENIG HQ supergroup (`TELEGRAM_GROUP_CHAT_ID`), confirmed from the worker's logs ("Message received: chat -1004435157576, thread 2456"). Mapped via `UNIT_TOPIC_MAP`.
+1. **Placement:** **Operations** becomes a real organizational Unit (this settles the operating model's open question on Operations), with Specialization **Task Management** and one Hat, **Task Manager**. Built on the Unit Manifest / Action Registry (the only sanctioned mechanism). Not a client-delivery Unit.
+   - The **Operations stream (topic 588) is unchanged**: it stays background telemetry only. The Operations *Unit* and the Operations *stream* are separate things; a stream is still Infrastructure, not Organization.
+2. **Telegram topic:** "Task Manager", `message_thread_id` **2456** in the ENIG HQ supergroup (`TELEGRAM_GROUP_CHAT_ID`), confirmed from the worker's logs ("Message received: chat -1004435157576, thread 2456"). Mapped via `UNIT_TOPIC_MAP` by changing the existing `"Operations": 14` placeholder entry to `"Operations": 2456` (Martin, 2026-12-08). `OPERATIONS_TOPIC_ID = "588"` is not changed.
 3. **Sources:** Martin's messages in the topic; Google Sheets calendars and Google Docs **only when Martin names the file and asks** (read-only); Gmail (blocked by B2).
 4. **Approval:** every new or changed task is shown as a draft with ✅ / ✏️ buttons and written to Notion only after Martin's ✅ — the existing approval mechanism (`mintApprovalProofForWork`, `requiresApproval` on the write Action), not a new one.
 5. **Daily summary:** added to the existing morning brief (`src/morningBrief.ts`, existing `*/30` cron) — no new scheduler.
@@ -50,14 +51,14 @@ The data source ID goes into `wrangler.toml` as `TASKS_DATA_SOURCE_ID = "430cb00
 
 ## 4. Scope
 
-New: `src/units/taskManager/` (manifest, Hat, state, tests). Edited (announced, integration-owned): `src/types.ts`, `src/units/registry.ts`, `wrangler.toml` (`UNIT_TOPIC_MAP`, `TASKS_DATA_SOURCE_ID`), `src/morningBrief.ts` (Stage 4 only), `docs/enig-operating-model.md`.
+New: `src/units/operations/` (manifest, Hat, state, tests). Edited (announced, integration-owned): `src/units/registry.ts` (and `src/types.ts` only if the manifest needs a type), `wrangler.toml` (`UNIT_TOPIC_MAP`, `TASKS_DATA_SOURCE_ID`), `src/morningBrief.ts` (Stage 4 only), `docs/enig-operating-model.md`.
 
 ## 5. No-change scope
 
 - Google OAuth scopes and the watch/reply registry rule (`src/googleOAuth.ts`).
 - Every other Unit, Hat and manifest; Handoffs and `src/handoffWriter.ts` (this Unit writes no Handoffs).
 - Provider selection and AI routing (`src/ai.ts`); no new provider or fallback.
-- Workspace (604) and Operations (588) topic behaviour; the morning brief's schedule and existing content.
+- Workspace (604) and Operations stream (588) behaviour; `OPERATIONS_TOPIC_ID`; the morning brief's schedule and existing content.
 - No second trigger mechanism, no new cron, no new approval mechanism.
 
 ## 6. Boundaries
@@ -71,7 +72,7 @@ New: `src/units/taskManager/` (manifest, Hat, state, tests). Edited (announced, 
 ## 7. Stages (in order; each independently verifiable)
 
 **Stage 1 — Unit skeleton + "what's open?" (read-only).**
-Unit added to the union and registry; manifest with one Hat ("Task Manager"); topic 2456 mapped. Messages in the topic route to the Unit. Action `task_manager.list_open`: queries the Tasks data source (Status ≠ Done), replies with tasks grouped Overdue / Today / This week / Later. No Notion writes.
+Operations manifest added to the registry (Operations is already in the Unit union), Specialization Task Management, one Hat ("Task Manager"); `UNIT_TOPIC_MAP` Operations 14 → 2456. Messages in the topic route to the Unit. Action `task_manager.list_open`: queries the Tasks data source (Status ≠ Done), replies with tasks grouped Overdue / Today / This week / Later. No Notion writes.
 *Accept:* a message in topic 2456 no longer gets "This topic isn't mapped to a Stream yet."; "what's open?" lists tasks from the Tasks database; Workspace/Operations topics unchanged.
 
 **Stage 2 — Add and update tasks, with approval.**
@@ -91,7 +92,7 @@ Action `task_manager.prioritise` (AI suggests an order with reasons; read-only).
 ## 8. Live-state checks (before Stage 1)
 
 - Tasks database exists and is shared with the worker's Notion integration; its data source ID is recorded.
-- Task Manager Unit page and Hat definition page exist in Notion and are readable by `getGovernance`.
+- Operations Unit page and Operations — Task Manager Hat page exist in Notion and are readable by `getGovernance`.
 - Topic 2456 still exists in the ENIG HQ group.
 
 ## 9. Verification (every stage)
