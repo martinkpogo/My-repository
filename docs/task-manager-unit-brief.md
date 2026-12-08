@@ -12,7 +12,7 @@ These were found while writing this brief. Each one needs Martin, not an agent.
 
 | # | Blocker | Evidence | Recommendation |
 |---|---|---|---|
-| B1 | **"My Tasks" is not a writable database.** It is Notion's built-in cross-database "My Tasks" view: its view has an empty `dataSourceUrl` and filters "Assignee = me". The Notion API cannot create pages in it, and the worker reads/writes only through a data-source ID (`src/notion.ts` `queryDataSource` / `createPage`). | `notion-fetch view://b3f11bfc-c963-4a87-807a-c09225b4c096` → `"dataSourceUrl":""`; the view returned 0 rows. | Martin creates one real **Tasks** database (properties in §3). "My Tasks" will still show its tasks automatically when Assignee = Martin. |
+| B1 | **"My Tasks" is not a writable database.** It is Notion's built-in cross-database "My Tasks" view: its view has an empty `dataSourceUrl` and filters "Assignee = me". The Notion API cannot create pages in it, and the worker reads/writes only through a data-source ID (`src/notion.ts` `queryDataSource` / `createPage`). | `notion-fetch view://b3f11bfc-c963-4a87-807a-c09225b4c096` → `"dataSourceUrl":""`; the view returned 0 rows. | **Resolved 2026-12-08:** a Notion task-type **Tasks** database was created (private, workspace top level, since Notion's Home page cannot hold databases): https://app.notion.com/p/430cb004e5838105a752e841eaf3069f, data source `430cb004-e583-8142-820a-000bcf23eb55`. Still to confirm in Stage 1: the worker's Notion integration has access to it. |
 | B2 | **Gmail as a task source sends email content to the AI provider.** The runtime has paused Sales email intake "by standing policy until an AI provider with an acceptable personal-data/training policy is available" (`src/router.ts:48`). Reading Gmail for tasks would cross the same provider/data-boundary policy. | `src/router.ts:48`; Gmail reaches the worker only via the Apps Script → `/email/webhook` path (`src/index.ts:128`). | Defer Gmail (Stage 3a) until Martin makes an explicit provider decision for this Unit. Stages 1, 2, 3b and 4 do not depend on it. |
 | B3 | **Hat definitions must live in Notion.** Hats load persona/governance live (`src/governance.ts` `getGovernance`, fail-closed); hard-coding them is forbidden. | `AGENTS.md` → "ENIG Runtime Architecture". | Martin (or Claude via Notion, with approval) creates a "Task Manager" Unit page and one Hat definition page ("Task Manager") under ENIG HQ / 2. Organization, matching the existing Unit pages. |
 | B4 | **New Unit = shared-file change.** Adding a Unit touches `src/types.ts` (Unit union), `src/units/registry.ts`, and `UNIT_TOPIC_MAP`. These are integration-owned (`docs/concurrent-development.md`). | `AGENTS.md` → "Concurrent development". | Announce the change; build it in one session on one branch; no parallel work on those files. |
@@ -38,7 +38,7 @@ Martin has no single place where tasks from chat and other sources are captured,
 | Property | Type | Values |
 |---|---|---|
 | Task name | Title | |
-| Status | Status | To-do / In progress / Done |
+| Status | Status | Not started / In progress / Done / Archived (Notion task-type defaults) |
 | Priority | Select | High / Medium / Low |
 | Due | Date | |
 | Assignee | Person | Martin (so "My Tasks" shows it) |
@@ -46,7 +46,7 @@ Martin has no single place where tasks from chat and other sources are captured,
 | Source link | URL | link to the sheet/doc/email, when there is one |
 | Notes | Text | |
 
-The data source ID goes into `wrangler.toml` as `TASKS_DATA_SOURCE_ID` (same pattern as `RESEARCH_DATA_SOURCE_ID`).
+The data source ID goes into `wrangler.toml` as `TASKS_DATA_SOURCE_ID = "430cb004-e583-8142-820a-000bcf23eb55"` (same pattern as `RESEARCH_DATA_SOURCE_ID`).
 
 ## 4. Scope
 
