@@ -8,6 +8,7 @@ import { findUnitManifest } from "./units/registry";
 import { isMarketingHat, TASK_MANAGER } from "./hats/registry";
 import { resolveUnitRequest, tryResolveUnitAction } from "./units/dispatch";
 import { continueExistingWork } from "./workContinuation";
+import { taskCommandFor, TASK_COMMAND_HINT } from "./units/operations/operationsManifest";
 import {
   getActiveWorkId,
   getReplyMessageWorkId,
@@ -440,8 +441,18 @@ async function routeTasksStream(env: Env, chatId: number, threadId: number, text
     await sendMessage(env, chatId, "The Task Manager isn't available in this worker yet -- nothing was done.", undefined, threadId);
     return;
   }
-  const result = await resolveUnitRequest(env, manifest, { chatId, threadId }, text, TASK_MANAGER.name, "thread");
+  // Fixed command words name the Action with no AI (Martin, 2026-12-08); anything else is interpreted by the AI, and the hint is shown if that fails.
+  const result = await resolveUnitRequest(env, manifest, { chatId, threadId }, text, TASK_MANAGER.name, "thread", {
+    requestedAction: taskCommandFor(text),
+    clarifyHint: TASK_COMMAND_HINT,
+  });
   if (result.kind === "continue") {
-    await sendMessage(env, chatId, "The Task Manager can only list open tasks so far -- adding or changing tasks isn't built yet. Nothing was changed.", undefined, threadId);
+    // A write Action (add_task / update_task): the same WorkSession entry every Cowork write uses.
+    const workId = newWorkId();
+    const stub = getSessionStub(env, workId);
+    await stub.init(workId, chatId, unit, result.hat, threadId);
+    await setActiveWorkId(env, chatId, threadId, workId);
+    result.execution.work_id = workId;
+    await stub.handleUnitAction(result.execution, text);
   }
 }

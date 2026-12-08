@@ -1,6 +1,6 @@
 # Operations Unit: Task Management — build brief
 
-Status: **approved by Martin 2026-12-08. Stage 1 built (branch `ccr-bf623eb1-22quou`); Stages 2-4 not started. Gmail (3a) still blocked by B2.**
+Status: **approved by Martin 2026-12-08. Stage 1 built and deployed (PR #501). Stage 2 built (branch `ccr-bf623eb1-22quou`). Stages 3b and 4 not started. Gmail (3a) still blocked by B2.**
 Written: 2026-12-08, by Claude Code (Approach B, direct with Martin), from the decisions Martin made in the same session.
 Base commit: `330653c`. Branch: `ccr-bf623eb1-22quou`.
 
@@ -80,6 +80,7 @@ Operations manifest added to the registry (Operations is already in the Unit uni
 **Stage 2 — Add and update tasks, with approval.**
 Actions `task_manager.draft_task` (AI extracts name/due/priority from Martin's message → draft card with ✅ / ✏️) and `task_manager.write_task` (`requiresApproval`; creates or updates the Notion page). Covers "add …", "mark X done", "move X to Friday".
 *Accept:* nothing is written without ✅; ✏️ lets Martin correct before writing; a rejected draft writes nothing.
+*As built (Martin's choices, 2026-12-08):* the Actions are `add_task` and `update_task` (write, `requiresApproval`); drafting is part of each Action's entry, not a separate Action. AI drafting (`operations.task_draft`, business_sensitive / TOKEN_SAFE_RUNTIME) with a no-AI fallback: if the AI is blocked his words become the name, plus any date or priority found. Action selection (option 1): fixed command words (add / done / mark / move / list) set `requested_action` with no AI; other messages go to `operations.hat_action_decision`, and if that fails the reply lists the command words. `update_task` uses fixed rules only and refuses when the name fits several open tasks or none. Not built: Assignee (needs Martin's Notion user id), Notes and Source link on new tasks.
 
 **Stage 3b — Read a named Google Sheet or Doc on request.**
 "Look at <sheet/doc link> and pull out tasks" → read via existing scopes → drafts go through Stage 2 approval.

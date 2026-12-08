@@ -533,7 +533,9 @@ export interface WorkState {
      * evidence in reply; bdOpportunity below carries what was already
      * gathered.
      */
-    | "bd_opportunity_evidence_gap";
+    | "bd_opportunity_evidence_gap"
+    /** Task Manager: Martin tapped ✏️ on a task draft and is sending the corrected wording. */
+    | "task_edit";
   createdAt: string;
   updatedAt: string;
 
@@ -689,6 +691,9 @@ export interface WorkState {
 
   /** Finance's slice of this Work's state -- see FinanceWorkState. */
   finance?: import("./units/finance/financeState").FinanceWorkState;
+
+  /** Operations's slice of this Work's state -- see OperationsWorkState. */
+  operations?: import("./units/operations/operationsState").OperationsWorkState;
 
   /** Sales's slice of this Work's state -- see SalesWorkState. */
   sales?: import("./units/sales/salesState").SalesWorkState;

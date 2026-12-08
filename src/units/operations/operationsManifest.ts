@@ -2,7 +2,8 @@ import type { Env, WorkState } from "../../types";
 import type { ActionDefinition } from "../../hats/actionRegistry";
 import type { HatManifest, UnitManifest } from "../unitManifest";
 import * as taskManager from "./taskManager";
-import { TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import * as taskWrites from "./taskWrites";
+import { TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 
 /**
  * The Operations Unit's manifest (Martin, 2026-12-08: Operations is a real
@@ -11,7 +12,8 @@ import { TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
  * is built in the Runtime.
  *
  * Built today: the Task Management Specialization's one Hat, Task Manager,
- * with one read Action (`list_open`, Stage 1). Not declared here:
+ * with one read Action (`list_open`, Stage 1) and two approval-gated write
+ * Actions (`add_task`, `update_task`, Stage 2). Not declared here:
  *   - the Chief of Staff Specialization's "ENIG" Hat, which runs as ENIG's own
  *     conversation (src/chat.ts, src/enigSuggestion.ts), outside the Action
  *     Registry, exactly as before this manifest existed;
@@ -21,11 +23,23 @@ import { TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
  * Messages in the Tasks stream (TASKS_TOPIC_ID) are addressed to the Task
  * Manager by src/router.ts; "Operations, ..." or "Task Manager, ..." in the
  * Workspace stream reach it the same way any Unit or Hat is addressed. With
- * one Hat and one Action, resolution is structural: neither classification
- * task below is ever called, and both are registered unclassified (fail
- * closed) until Martin records a sensitivity decision for them.
+ * one Hat, Organization resolution is structural. `hat_action_decision` is
+ * business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08); the intake
+ * classification task is never called and stays unclassified (fail closed).
  */
-type TaskManagerAction = "list_open";
+type TaskManagerAction = "list_open" | "add_task" | "update_task";
+
+/**
+ * Each Action applies when the request names it (`requested_action`). In the
+ * Tasks stream the fixed command words (taskCommandFor below: add / done /
+ * move / list ...) name it with no AI; any other message is interpreted by
+ * `operations.hat_action_decision`, and if that is blocked Martin is shown the
+ * command words instead (Martin, 2026-12-08, option 1).
+ */
+const named = (action: TaskManagerAction) => ({
+  mode: "all" as const,
+  conditions: [{ source: "work" as const, field: "requested_action" as const, operator: "equals" as const, value: action }],
+});
 
 const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
   {
@@ -33,14 +47,42 @@ const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
     responsibility: "task_management",
     consequence: "read",
     requiresApproval: false,
-    applicability: {
-      mode: "any",
-      conditions: [{ source: "work", field: "origin", operator: "equals", value: "direct_request" }],
-    },
+    applicability: named("list_open"),
     description:
       "List Martin's open tasks from the Tasks database, grouped Overdue / Due today / Next 7 days / Later / No due date. Read-only: writes nothing and calls no AI provider.",
   },
+  {
+    name: "add_task",
+    responsibility: "task_management",
+    consequence: "write",
+    requiresApproval: true,
+    applicability: named("add_task"),
+    description:
+      "Add a new task Martin describes to the Tasks database: drafts its name, due date and priority on a card, and saves it only when Martin taps Save.",
+  },
+  {
+    name: "update_task",
+    responsibility: "task_management",
+    consequence: "write",
+    requiresApproval: true,
+    applicability: named("update_task"),
+    description:
+      "Change one of Martin's open tasks -- mark it done or in progress, move its due date, or set its priority -- shown on a card and saved only when Martin taps Save.",
+  },
 ];
+
+/** The fixed command words of the Tasks stream: the first word(s) of a message name the Action, with no AI. Undefined when none matches. */
+export function taskCommandFor(text: string): TaskManagerAction | undefined {
+  const t = text.trim();
+  if (/^(?:list|show|open tasks|tasks|what'?s open|what is open)\b/i.test(t)) return "list_open";
+  if (/^(?:add|new|todo|to-do|task)\b/i.test(t)) return "add_task";
+  if (/^(?:done|mark|move|update|change|set|complete|finish(?:ed)?)\b/i.test(t)) return "update_task";
+  return undefined;
+}
+
+/** Shown when no command word matched and the AI could not say which Action a message needs. */
+export const TASK_COMMAND_HINT =
+  'Start your message with one of: "add …" (new task), "done …" / "move … to Friday" (change a task), or "list" (open tasks).';
 
 async function taskManagerReadHandler(env: Env, actionName: TaskManagerAction, _text: string): Promise<string> {
   switch (actionName) {
@@ -52,9 +94,15 @@ async function taskManagerReadHandler(env: Env, actionName: TaskManagerAction, _
   }
 }
 
-/** Task Manager declares no "internal"/"write" Action yet (Stage 2). Fails closed rather than silently no-opping. */
-async function taskManagerEntryHandler(_env: Env, _state: WorkState, actionName: TaskManagerAction): Promise<WorkState> {
-  throw new Error(`${actionName}: Task Manager declares no write or internal action yet -- adding and changing tasks is not built.`);
+async function taskManagerEntryHandler(env: Env, state: WorkState, actionName: TaskManagerAction, text: string): Promise<WorkState> {
+  switch (actionName) {
+    case "add_task":
+      return taskWrites.handleAddTaskRequest(env, state, text);
+    case "update_task":
+      return taskWrites.handleUpdateTaskRequest(env, state, text);
+    default:
+      throw new Error(`${actionName}: not a write action declared by the Task Manager Hat.`);
+  }
 }
 
 const taskManagerHat: HatManifest<TaskManagerAction> = {
@@ -66,7 +114,9 @@ const taskManagerHat: HatManifest<TaskManagerAction> = {
   responsibilityId: "task_management",
   readHandler: taskManagerReadHandler,
   entryHandler: taskManagerEntryHandler,
-  awaitingHandlers: {},
+  awaitingHandlers: { task_edit: (env, state, text) => taskWrites.handleTaskEditReply(env, state, text) },
+  // Resolved at call time, like the handlers above.
+  callbackHandlers: { [TASK_CALLBACK_PREFIX]: (env, state, approved, value) => taskWrites.handleTaskCardTap(env, state, approved, value) },
 };
 
 export const operationsManifest: UnitManifest = {

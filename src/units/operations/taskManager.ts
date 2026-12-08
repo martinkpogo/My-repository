@@ -31,7 +31,7 @@ export interface OpenTask {
 }
 
 /** The time zone "today" is judged in: the morning brief's, else UTC (Accra is UTC+0). */
-function taskTimeZone(env: Env): string {
+export function taskTimeZone(env: Env): string {
   const zone = env.MORNING_BRIEF_TIMEZONE?.trim();
   if (zone) {
     try {
