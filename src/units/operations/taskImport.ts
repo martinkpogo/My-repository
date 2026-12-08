@@ -25,6 +25,8 @@ import type { TaskDraft } from "./operationsState";
 
 /** At most this many tasks are taken from one file. */
 export const MAX_IMPORTED_TASKS = 25;
+/** At most this many tabs of one spreadsheet are read. */
+const MAX_TABS = 10;
 /** At most this much of the file is sent to the AI. */
 const MAX_AI_CHARS = 12_000;
 
@@ -157,6 +159,23 @@ export function tasksFromSheetRows(rows: string[][], today: string): TaskDraft[]
   return tasks;
 }
 
+/**
+ * The no-AI reading of every tab. With more than one tab, each task's name
+ * starts with its tab's name (a calendar often keeps one tab per platform),
+ * unless the tab has its own platform column. Pure.
+ */
+function headerRow(rows: string[][]): string[] {
+  return (rows.find((row) => row.some((cell) => clean(cell ?? ""))) ?? []).map((cell) => clean(cell ?? ""));
+}
+
+export function tasksFromSheetTabs(tabs: SheetTab[], today: string): TaskDraft[] {
+  return tabs.flatMap((tab) =>
+    tasksFromSheetRows(tab.rows, today).map((task) =>
+      tabs.length > 1 && !headerRow(tab.rows).some((cell) => PLATFORM_HEADER.test(cell)) ? { ...task, name: shortName(`${tab.title}: ${task.name}`) } : task,
+    ),
+  );
+}
+
 /** The no-AI reading of a Doc: bullet or numbered lines, and lines with a date in them. Pure. */
 export function tasksFromDocText(text: string, today: string): TaskDraft[] {
   const tasks: TaskDraft[] = [];
@@ -195,7 +214,13 @@ export function acceptAiImport(raw: AiImport | null): TaskDraft[] | null {
   return tasks.length > 0 ? tasks : null;
 }
 
-type FileRead = { ok: true; kind: "sheet"; rows: string[][] } | { ok: true; kind: "doc"; text: string } | { ok: false; reason: string };
+/** One tab of a spreadsheet. */
+export interface SheetTab {
+  title: string;
+  rows: string[][];
+}
+
+type FileRead = { ok: true; kind: "sheet"; tabs: SheetTab[] } | { ok: true; kind: "doc"; text: string } | { ok: false; reason: string };
 
 /** Reads the one linked file, read-only, with whichever authorized Google account can open it. */
 async function readLinkedFile(env: Env, fileType: "google_doc" | "google_sheet", fileId: string): Promise<FileRead> {
@@ -210,22 +235,29 @@ async function readLinkedFile(env: Env, fileType: "google_doc" | "google_sheet",
   for (const account of accounts) {
     const token = await getValidGoogleAccessToken(env, account);
     if (!token) continue;
-    const url =
-      fileType === "google_sheet"
-        ? `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}/values/A1:Z1000`
-        : `https://docs.googleapis.com/v1/documents/${encodeURIComponent(fileId)}`;
-    let res: Response;
     try {
-      res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (fileType === "google_doc") {
+        const res = await fetch(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(fileId)}`, { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok) continue; // This account can't open it: try the next one.
+        return { ok: true, kind: "doc", text: extractDocText(await res.json()) };
+      }
+      // Every visible tab (Martin, 2026-12-08: a calendar keeps one tab per platform).
+      const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}`;
+      const meta = await fetch(`${base}?fields=sheets.properties(title,hidden)`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!meta.ok) continue;
+      const titles = (((await meta.json()) as any).sheets ?? [])
+        .map((sheet: any) => sheet?.properties)
+        .filter((props: any) => props && typeof props.title === "string" && !props.hidden)
+        .map((props: any) => props.title as string)
+        .slice(0, MAX_TABS);
+      if (titles.length === 0) return { ok: true, kind: "sheet", tabs: [] };
+      const ranges = titles.map((title: string) => `ranges=${encodeURIComponent(`'${title.replace(/'/g, "''")}'!A1:Z1000`)}`).join("&");
+      const values = await fetch(`${base}/values:batchGet?${ranges}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!values.ok) continue;
+      const valueRanges: any[] = ((await values.json()) as any).valueRanges ?? [];
+      return { ok: true, kind: "sheet", tabs: titles.map((title: string, i: number) => ({ title, rows: (valueRanges[i]?.values ?? []) as string[][] })) };
     } catch (err) {
       console.error("Task Manager import: file read failed", err);
-      continue;
-    }
-    if (!res.ok) continue; // This account can't open it: try the next one.
-    try {
-      const data = (await res.json()) as any;
-      return fileType === "google_sheet" ? { ok: true, kind: "sheet", rows: (data.values ?? []) as string[][] } : { ok: true, kind: "doc", text: extractDocText(data) };
-    } catch {
       continue;
     }
   }
@@ -258,7 +290,10 @@ export async function handleImportTasksRequest(env: Env, state: WorkState, text:
 
   const file = await readLinkedFile(env, parsed.fileType, parsed.fileId);
   if (!file.ok) return stop(env, state, `${file.reason} Nothing was added.`);
-  const fileText = file.kind === "sheet" ? file.rows.map((r) => r.map((c) => clean(c ?? "")).join("\t")).join("\n") : file.text;
+  const fileText =
+    file.kind === "sheet"
+      ? file.tabs.map((tab) => `## Tab: ${tab.title}\n${tab.rows.map((r) => r.map((c) => clean(c ?? "")).join("\t")).join("\n")}`).join("\n\n")
+      : file.text;
   if (!fileText.trim()) return stop(env, state, "That file is empty, so there are no tasks to add.");
 
   let raw: AiImport | null = null;
@@ -271,7 +306,7 @@ export async function handleImportTasksRequest(env: Env, state: WorkState, text:
           `You pick out the tasks in one of Martin's ${file.kind === "sheet" ? "spreadsheet calendars (rows are tab-separated)" : "documents"}.`,
           `Today is ${today}. He wants the tasks for ${window.label} (${window.from} to ${window.to}).`,
           'Reply with JSON only: {"tasks": [{"name": string, "due": "YYYY-MM-DD" or null}]}.',
-          "One task per item to do (e.g. one per post in a content calendar). name: short, in the file's own words (include the platform if the file has one). due: the item's date if the file gives one. Do not invent items or dates.",
+          "One task per item to do (e.g. one per post in a content calendar; every tab counts). name: short, in the file's own words; start it with the platform, or the tab's name when the tab is a platform (e.g. \"TikTok: ...\"). due: the item's date if the file gives one. Do not invent items or dates.",
         ].join("\n"),
         situation: fileText.slice(0, MAX_AI_CHARS),
       },
@@ -280,7 +315,7 @@ export async function handleImportTasksRequest(env: Env, state: WorkState, text:
   } catch (err) {
     console.error("Task Manager import: AI read failed; reading by rules", err);
   }
-  const found = acceptAiImport(raw) ?? (file.kind === "sheet" ? tasksFromSheetRows(file.rows, today) : tasksFromDocText(file.text, today));
+  const found = acceptAiImport(raw) ?? (file.kind === "sheet" ? tasksFromSheetTabs(file.tabs, today) : tasksFromDocText(file.text, today));
   const tasks = inWindow(found, window);
   if (tasks.length === 0) {
     return stop(env, state, `I didn't find any tasks for ${window.label} in that file. Nothing was added.`);

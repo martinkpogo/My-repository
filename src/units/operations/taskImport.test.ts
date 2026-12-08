@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import type { Env, WorkState } from "../../types";
-import { acceptAiImport, handleImportTasksRequest, inWindow, parseCellDate, parseImportWindow, tasksFromDocText, tasksFromSheetRows } from "./taskImport";
+import { acceptAiImport, handleImportTasksRequest, inWindow, parseCellDate, parseImportWindow, tasksFromDocText, tasksFromSheetRows, tasksFromSheetTabs } from "./taskImport";
 import { handleTaskCardTap, handleTaskFieldReply } from "./taskWrites";
 import { taskCommandFor } from "./operationsManifest";
 import { TASK_MANAGER_DEFINITION_PAGE_ID } from "./taskManagerNames";
@@ -105,7 +105,12 @@ function mockFetch(t: any, google: (url: string) => Response): Log {
   return log;
 }
 
-const sheet = (rows: string[][]) => () => new Response(JSON.stringify({ values: rows }), { status: 200 });
+/** A spreadsheet with these tabs: its tab list, then every tab's values. */
+const spreadsheet = (tabs: Record<string, string[][]>, hidden: string[] = []) => (url: string) =>
+  url.includes("?fields=sheets.properties")
+    ? new Response(JSON.stringify({ sheets: Object.keys(tabs).concat(hidden).map((title) => ({ properties: { title, hidden: hidden.includes(title) } })) }), { status: 200 })
+    : new Response(JSON.stringify({ valueRanges: Object.values(tabs).map((values) => ({ values })) }), { status: 200 });
+const sheet = (rows: string[][]) => spreadsheet({ Sheet1: rows });
 const taskWrites = (log: Log) => log.writes.filter((w) => w.body?.parent?.data_source_id === TASKS_DS);
 const buttonsOf = (m: { reply_markup?: any }) => (m.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => b.callback_data as string);
 const tap = (state: WorkState, value: string) => handleTaskCardTap(fakeEnv(), state, value === "approve", value, NOW);
@@ -190,7 +195,10 @@ test("Task Manager S3b: a calendar link reads only that sheet, lists the tasks f
   const log = mockFetch(t, sheet(CALENDAR));
   const state = await handleImportTasksRequest(fakeEnv(), workState(), `tasks from ${SHEET_LINK} this week`, NOW);
   const googleCalls = log.urls.filter((u) => u.includes("googleapis.com"));
-  assert.deepStrictEqual(googleCalls, [`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/A1:Z1000`]);
+  assert.deepStrictEqual(googleCalls, [
+    `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}?fields=sheets.properties(title,hidden)`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values:batchGet?ranges=${encodeURIComponent("'Sheet1'!A1:Z1000")}`,
+  ]);
   assert.strictEqual(log.googleWrites, 0, "the file is only read");
   const intro = log.sends.find((m) => m.text.includes("Found 2 tasks for this week"))!;
   assert.ok(intro, "the list was sent");
@@ -283,4 +291,27 @@ test("Task Manager S3b: nothing in the period says so, and nothing is added", as
   const state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} next month`, NOW);
   assert.strictEqual(state.stage, "cancelled");
   assert.match(log.sends.at(-1)!.text, /didn't find any tasks for next month/);
+});
+
+test("Task Manager S3b: every visible tab is read, and with several tabs each task starts with its tab's name", async (t) => {
+  const meta = [["Date", "Pillar", "Content Concept"], ["9 Dec 2026", "Social Impact", "Giving back post"]];
+  const tiktok = [["Date", "Pillar", "Content Concept"], ["9 Dec 2026", "Social Impact", "Q&A clip"], ["10 Dec 2026", "Brand", "Myth busting skit"]];
+  assert.deepStrictEqual(tasksFromSheetTabs([{ title: "META", rows: meta }, { title: "TikTok", rows: tiktok }], TODAY), [
+    { name: "META: Giving back post", due: "2026-12-09" },
+    { name: "TikTok: Q&A clip", due: "2026-12-09" },
+    { name: "TikTok: Myth busting skit", due: "2026-12-10" },
+  ]);
+  // One tab: no prefix. A tab with its own platform column: its platform, not the tab name.
+  assert.deepStrictEqual(tasksFromSheetTabs([{ title: "META", rows: meta }], TODAY), [{ name: "Giving back post", due: "2026-12-09" }]);
+  assert.deepStrictEqual(tasksFromSheetTabs([{ title: "All", rows: CALENDAR.slice(0, 2) }, { title: "TikTok", rows: tiktok.slice(0, 2) }], TODAY)[0], {
+    name: "Instagram: Behind the scenes reel",
+    due: "2026-12-09",
+  });
+
+  const log = mockFetch(t, spreadsheet({ META: meta, TikTok: tiktok }, ["Old drafts"]));
+  await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this week`, NOW);
+  const batch = log.urls.find((u) => u.includes("values:batchGet"))!;
+  assert.ok(batch.includes(encodeURIComponent("'META'!A1:Z1000")) && batch.includes(encodeURIComponent("'TikTok'!A1:Z1000")));
+  assert.ok(!batch.includes("Old"), "a hidden tab is not read");
+  assert.ok(log.sends.some((m) => /Found 3 tasks for this week:\n1\. META: Giving back post\n2\. TikTok: Q&A clip\n3\. TikTok: Myth busting skit/.test(m.text)));
 });
