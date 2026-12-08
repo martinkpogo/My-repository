@@ -258,18 +258,34 @@ export function matchTask<T extends { name: string }>(tasks: T[], reference: str
   return partial.length === 1 ? { match: partial[0], candidates: partial } : { candidates: partial };
 }
 
-function cardButtons(workId: string, importing = false): InlineButton[][] {
-  return [
+function cardButtons(workId: string, importing = false, saveAllCount = 0): InlineButton[][] {
+  const rows: InlineButton[][] = [
     [
       { text: "✅ Save", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:approve` },
       { text: "✏️ Edit", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:edit` },
       { text: importing ? "❌ Skip" : "❌ Cancel", callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:reject` },
     ],
   ];
+  if (saveAllCount > 0) rows.push([{ text: `⏩ Save all remaining (${saveAllCount})`, callback_data: `${TASK_CALLBACK_PREFIX}:${workId}:saveall` }]);
+  return rows;
+}
+
+/** Details that, once answered "for all", leave nothing to ask about the remaining tasks except a missing date. */
+const BULK_FIELDS: TaskField[] = ["priority", "category", "notes"];
+
+/**
+ * How many tasks "Save all remaining" would save from this card (this one and
+ * every one after it), or 0 when it isn't offered: only during an import, with
+ * tasks still to come, once priority, category and comments are all set for all.
+ */
+function saveAllCount(state: WorkState): number {
+  const queue = state.operations?.importQueue;
+  if (!queue || queue.remaining.length === 0) return 0;
+  return BULK_FIELDS.every((field) => queue.sameForAll.fields.includes(field)) ? queue.remaining.length + 1 : 0;
 }
 
 async function sendCard(env: Env, state: WorkState, pending: PendingTask, message: string, label: string): Promise<WorkState> {
-  const buttons = cardButtons(state.workId, Boolean(state.operations?.importQueue));
+  const buttons = cardButtons(state.workId, Boolean(state.operations?.importQueue), pending.kind === "create" ? saveAllCount(state) : 0);
   operationsOf(state).pendingTask = pending;
   state.stage = "awaiting_task_approval";
   state.pendingActionSummary = { label, message, buttons, createdAt: new Date().toISOString() };
@@ -591,6 +607,7 @@ function readBackDifferences(page: NotionPage, pending: PendingTask): string[] {
  * the Tasks database. The staged draft is consumed first, so a second tap is a no-op.
  */
 export async function handleTaskCardTap(env: Env, state: WorkState, approved: boolean, value?: string, now: Date = new Date()): Promise<WorkState> {
+  if (value === "saveall" || value === "bulkok" || value === "bulkback") return handleBulkTap(env, state, value, now);
   if (value && value !== "approve" && value !== "reject" && value !== "edit") return handleGuideTap(env, state, value, now);
   const pending = state.operations?.pendingTask;
   const stagedSummary = state.pendingActionSummary;
@@ -734,6 +751,120 @@ export async function startTaskImport(env: Env, state: WorkState, items: TaskDra
   operationsOf(state).importQueue = { remaining: [...items], total: items.length, done: 0, saved: 0, sameForAll: { fields: [], values: {} } };
   await sendHatMessage(env, target(state), intro);
   return nextImported(env, state, now);
+}
+
+/** The remaining imported tasks as they would be saved: each with the "for all" answers filled in. */
+function remainingDrafts(queue: TaskImportQueue): TaskDraft[] {
+  return queue.remaining.map((item) => {
+    const draft: TaskDraft = { ...item };
+    for (const field of queue.sameForAll.fields) {
+      if (draft[field] === undefined) draft[field] = queue.sameForAll.values[field] as never;
+    }
+    return draft;
+  });
+}
+
+/**
+ * "Save all remaining" (Martin, 2026-12-08): ⏩ shows every task that would be
+ * saved and the shared details on one list; only ✅ Save all on that list
+ * writes them, one by one, each with the approval proof and a read-back.
+ * ↩ Back returns to the current task's card. Writes nothing before ✅.
+ */
+async function handleBulkTap(env: Env, state: WorkState, value: string, now: Date): Promise<WorkState> {
+  const ops = operationsOf(state);
+  const queue = ops.importQueue;
+  const pending = ops.pendingTask;
+  if (!queue || !pending || pending.kind !== "create") {
+    await sendHatMessage(env, target(state), "That button is out of date. Nothing was saved.");
+    return state;
+  }
+  if (value === "saveall") {
+    const count = saveAllCount(state);
+    if (count === 0) {
+      await sendHatMessage(env, target(state), "That button is out of date. Nothing was saved.");
+      return state;
+    }
+    const tasks = [pending, ...remainingDrafts(queue)];
+    const shared = queue.sameForAll.values;
+    const lines = tasks.map((t, i) => `${i + 1}. ${escapeTelegramMarkdown(t.name ?? "")}${t.due ? ` · ${formatDate(t.due)}` : " · no date"}`);
+    const message = [
+      `*Save all ${tasks.length} tasks?*`,
+      `Priority: ${shared.priority ?? "none"} · Category: ${shared.category ? escapeTelegramMarkdown(shared.category) : "none"} · Comments: ${shared.notes ? escapeTelegramMarkdown(shared.notes) : "none"}`,
+      "",
+      ...lines,
+      "",
+      "Nothing is saved until you tap ✅ Save all.",
+    ].join("\n");
+    const buttons: InlineButton[][] = [
+      [
+        { text: `✅ Save all ${tasks.length}`, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:bulkok` },
+        { text: "↩ Back", callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:bulkback` },
+      ],
+    ];
+    state.stage = "awaiting_bulk_task_approval";
+    state.pendingActionSummary = { label: `Save ${tasks.length} tasks`, message, buttons, createdAt: new Date().toISOString() };
+    await sendHatMessage(env, target(state), message, buttons);
+    return state;
+  }
+  if (value === "bulkback") {
+    if (state.stage !== "awaiting_bulk_task_approval") {
+      await sendHatMessage(env, target(state), "That button is out of date. Nothing was changed.");
+      return state;
+    }
+    ops.pendingTask = undefined;
+    ops.guide = { draft: { ...pending }, asked: [...FIELD_ORDER] };
+    return sendFinalCard(env, state, now);
+  }
+  // bulkok: only from the list just shown. Consumed first, so a second tap writes nothing.
+  if (state.stage !== "awaiting_bulk_task_approval") {
+    await sendHatMessage(env, target(state), "That button is out of date. Nothing was saved.");
+    return state;
+  }
+  const tasks: PendingTask[] = [pending, ...remainingDrafts(queue).map((d) => ({ ...d, kind: "create" as const, name: d.name ?? "(untitled task)" }))];
+  ops.pendingTask = undefined;
+  ops.guide = undefined;
+  ops.importQueue = undefined;
+  state.pendingActionSummary = undefined;
+  state.awaiting = undefined;
+  const dataSourceId = env.TASKS_DATA_SOURCE_ID ?? "";
+  const failed: string[] = [];
+  const unchecked: string[] = [];
+  let saved = queue.saved;
+  for (const task of tasks) {
+    let pageId: string;
+    try {
+      const proof = mintApprovalProofForWork(state, dataSourceId);
+      pageId = (await createPage(env, dataSourceId, propertiesFor(task), workSessionContext(state, proof))).id;
+    } catch (err) {
+      console.error("Task Manager: bulk Tasks write failed", err);
+      failed.push(task.name);
+      continue;
+    }
+    saved += 1;
+    try {
+      const after = await getPage(env, pageId, workSessionContext(state));
+      if (readBackDifferences(after, task).length > 0) unchecked.push(task.name);
+    } catch (err) {
+      console.error(`Task Manager: bulk read-back failed for ${pageId}`, err);
+      unchecked.push(task.name);
+    }
+  }
+  state.stage = failed.length === 0 && unchecked.length === 0 ? "complete" : "cancelled";
+  await logActivity(env, {
+    entry: `Tasks added in bulk from a file: ${tasks.length - failed.length} of ${tasks.length}`,
+    type: failed.length || unchecked.length ? "Blocker" : "Activity",
+    area: "Operations",
+    activity: "Approved by Martin in Telegram (Save all); written to the Tasks database one by one and read back.",
+    decisionRationale: failed.length || unchecked.length ? `${failed.length} write(s) failed; ${unchecked.length} read-back(s) did not match.` : undefined,
+    outcome: failed.length || unchecked.length ? "Blocked" : "Complete",
+    workId: state.workId,
+  });
+  const notes = [
+    failed.length ? `\n\n⚠️ Not saved (the write failed): ${failed.map(escapeTelegramMarkdown).join("; ")}. Add them again if you want them.` : "",
+    unchecked.length ? `\n\n⚠️ Saved, but please check in Notion: ${unchecked.map(escapeTelegramMarkdown).join("; ")}.` : "",
+  ].join("");
+  await sendHatMessage(env, target(state), `Done. Saved ${saved} of ${queue.total} task${queue.total === 1 ? "" : "s"}.${notes}`);
+  return state;
 }
 
 async function nextImported(env: Env, state: WorkState, now: Date): Promise<WorkState> {
