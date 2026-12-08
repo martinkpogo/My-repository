@@ -288,13 +288,38 @@ export async function handleImportTasksRequest(env: Env, state: WorkState, text:
   const today = localDate(now, taskTimeZone(env));
   const window = parseImportWindow(text.replace(link!, " "), today);
 
-  const file = await readLinkedFile(env, parsed.fileType, parsed.fileId);
-  if (!file.ok) return stop(env, state, `${file.reason} Nothing was added.`);
+  const read = await findTasksInLinkedFile(env, parsed.fileType, parsed.fileId, window, today);
+  if (!read.ok) return stop(env, state, `${read.reason} Nothing was added.`);
+  const tasks = read.tasks;
+  if (tasks.length === 0) {
+    return stop(env, state, `I didn't find any tasks for ${window.label} in that file. Nothing was added.`);
+  }
+  const taken = tasks.slice(0, MAX_IMPORTED_TASKS);
+  const list = taken.map((t, i) => `${i + 1}. ${escapeTelegramMarkdown(t.name ?? "")}`).join("\n");
+  const more = tasks.length > taken.length ? `\n\n(${tasks.length} found; taking the first ${taken.length}.)` : "";
+  const intro = `Found ${taken.length} task${taken.length === 1 ? "" : "s"} for ${window.label}:\n${list}${more}\n\nI'll go through them one at a time. Nothing is saved until you tap ✅ on each.`;
+  return startTaskImport(env, state, taken, intro, now);
+}
+
+/**
+ * Reads one Google file read-only and returns the tasks in it for the period:
+ * the AI's reading when it gives one, else the fixed rules'. Shared by the
+ * on-request import and the Sunday check of the Weekly calendars list.
+ */
+export async function findTasksInLinkedFile(
+  env: Env,
+  fileType: "google_doc" | "google_sheet",
+  fileId: string,
+  window: ImportWindow,
+  today: string,
+): Promise<{ ok: true; tasks: TaskDraft[] } | { ok: false; reason: string }> {
+  const file = await readLinkedFile(env, fileType, fileId);
+  if (!file.ok) return file;
   const fileText =
     file.kind === "sheet"
       ? file.tabs.map((tab) => `## Tab: ${tab.title}\n${tab.rows.map((r) => r.map((c) => clean(c ?? "")).join("\t")).join("\n")}`).join("\n\n")
       : file.text;
-  if (!fileText.trim()) return stop(env, state, "That file is empty, so there are no tasks to add.");
+  if (!fileText.trim()) return { ok: true, tasks: [] };
 
   let raw: AiImport | null = null;
   try {
@@ -316,13 +341,5 @@ export async function handleImportTasksRequest(env: Env, state: WorkState, text:
     console.error("Task Manager import: AI read failed; reading by rules", err);
   }
   const found = acceptAiImport(raw) ?? (file.kind === "sheet" ? tasksFromSheetTabs(file.tabs, today) : tasksFromDocText(file.text, today));
-  const tasks = inWindow(found, window);
-  if (tasks.length === 0) {
-    return stop(env, state, `I didn't find any tasks for ${window.label} in that file. Nothing was added.`);
-  }
-  const taken = tasks.slice(0, MAX_IMPORTED_TASKS);
-  const list = taken.map((t, i) => `${i + 1}. ${escapeTelegramMarkdown(t.name ?? "")}`).join("\n");
-  const more = tasks.length > taken.length ? `\n\n(${tasks.length} found; taking the first ${taken.length}.)` : "";
-  const intro = `Found ${taken.length} task${taken.length === 1 ? "" : "s"} for ${window.label}:\n${list}${more}\n\nI'll go through them one at a time. Nothing is saved until you tap ✅ on each.`;
-  return startTaskImport(env, state, taken, intro, now);
+  return { ok: true, tasks: inWindow(found, window) };
 }

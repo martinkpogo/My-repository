@@ -110,6 +110,11 @@ PAYMENTS_DATA_SOURCE_ID = "703a276e-2183-4f89-9627-9625b099a851"
 # the Task Manager Hat; never a Handoff source. The worker's Notion
 # integration must be added to it (Notion: Tasks -> Connections).
 TASKS_DATA_SOURCE_ID = "430cb004-e583-8142-820a-000bcf23eb55"
+# Martin's Weekly calendars list (Operations / Task Management, 2026-12-08):
+# one row per calendar (Link, Category, Priority, Active). Every Sunday
+# evening the Task Manager reads the active ones, read-only, and offers next
+# week's posts for approval. The worker's Notion integration must be added to it.
+TASK_CALENDARS_DATA_SOURCE_ID = "430cb004-e583-81f7-bf12-000b6ab115f3"
 # Research (Operation Records / Research): results of Martin-started research
 # (/research, /deep_research -- Build Decision, 15 Nov 2026). Written only
 # under the operator_research Access context; never a client name.

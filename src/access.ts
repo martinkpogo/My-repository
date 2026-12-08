@@ -66,9 +66,9 @@ import { findManifestAction } from "./units/unitManifest";
  * comparing anything, so a manifest can never be stale about, or assert,
  * an environment-specific id.
  */
-export type GovernedSource = "entities" | "matters" | "proposals" | "handoffs" | "leads" | "activity_log" | "call_notes" | "payments" | "tasks";
+export type GovernedSource = "entities" | "matters" | "proposals" | "handoffs" | "leads" | "activity_log" | "call_notes" | "payments" | "tasks" | "task_calendars";
 
-const allSources: readonly GovernedSource[] = ["entities", "matters", "proposals", "handoffs", "leads", "activity_log", "call_notes", "payments", "tasks"];
+const allSources: readonly GovernedSource[] = ["entities", "matters", "proposals", "handoffs", "leads", "activity_log", "call_notes", "payments", "tasks", "task_calendars"];
 
 /** The one operation an action can be approval-gated for. `create` and `update` are distinguished deliberately: an approval authorizes creating a governed record or changing an existing one, and these are different commitments. */
 export type GovernedOperation = "create" | "update";
@@ -276,6 +276,11 @@ export function governedSourceDataSourceId(env: Env, source: GovernedSource): st
       // Optional in Env, like Payments: an empty id is never admitted as a
       // target. Never a Handoff source (see handoffSources.ts).
       return env.TASKS_DATA_SOURCE_ID ?? "";
+    case "task_calendars":
+      // Martin's Weekly calendars list (Operations / Task Management,
+      // 2026-12-08): the calendars the Task Manager reads every Sunday.
+      // Read-only to the Runtime; optional in Env. Never a Handoff source.
+      return env.TASK_CALENDARS_DATA_SOURCE_ID ?? "";
   }
 }
 
