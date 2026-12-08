@@ -63,10 +63,10 @@ test("buildStructureFacts: lists every registered Hat, so the facts can't drift 
 
 test("buildStructureFacts: says which Units can start governed work from chat, from the manifest registry", () => {
   const facts = buildStructureFacts();
-  for (const unit of ["Sales", "Marketing", "Business Development", "Finance", "Strategy"]) {
+  for (const unit of ["Sales", "Marketing", "Business Development", "Finance", "Strategy", "Operations"]) {
     assert.match(facts, new RegExp(`- ${unit}: .*Governed work CAN be started from chat\\.`), unit);
   }
-  for (const unit of ["Creative & Design", "Operations"]) {
+  for (const unit of ["Creative & Design"]) {
     assert.match(facts, new RegExp(`- ${unit}: .*Governed work can NOT be started from chat\\.`), unit);
   }
   assert.match(facts, /ENIG \(Chief of Staff\)/);
@@ -209,10 +209,10 @@ test("buildStructureFacts: lists every registered Hat, so the facts can't drift 
 
 test("buildStructureFacts: says which Units can start governed work from chat, from the manifest registry", () => {
   const facts = buildStructureFacts();
-  for (const unit of ["Sales", "Marketing", "Business Development", "Finance", "Strategy"]) {
+  for (const unit of ["Sales", "Marketing", "Business Development", "Finance", "Strategy", "Operations"]) {
     assert.match(facts, new RegExp(`- ${unit}: .*Governed work CAN be started from chat\\.`), unit);
   }
-  for (const unit of ["Creative & Design", "Operations"]) {
+  for (const unit of ["Creative & Design"]) {
     assert.match(facts, new RegExp(`- ${unit}: .*Governed work can NOT be started from chat\\.`), unit);
   }
   assert.match(facts, /ENIG \(Chief of Staff\)/);

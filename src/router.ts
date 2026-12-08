@@ -1,11 +1,11 @@
-import type { Env } from "./types";
+import type { Env, Unit } from "./types";
 import { withLiveStatus } from "./runtime/liveStatus";
 import { sendMessage, sendOperationsMessage, type InlineButton } from "./telegram";
 import { enigChatReply, generalChatReply } from "./chat";
 import { resolveWorkspaceRouting, type WorkspaceDecision } from "./workspaceRouter";
 import { classifyDataLookupRequest, runConversationalDataLookup } from "./dataLookup";
 import { findUnitManifest } from "./units/registry";
-import { isMarketingHat } from "./hats/registry";
+import { isMarketingHat, TASK_MANAGER } from "./hats/registry";
 import { resolveUnitRequest, tryResolveUnitAction } from "./units/dispatch";
 import { continueExistingWork } from "./workContinuation";
 import {
@@ -125,6 +125,11 @@ export async function routeIncomingText(
       undefined,
       threadId,
     );
+    return;
+  }
+
+  if (streamType === "tasks") {
+    await routeTasksStream(env, chatId, threadId, text);
     return;
   }
 
@@ -413,4 +418,30 @@ export async function dispatchCowork(
     undefined,
     threadId,
   );
+}
+
+/**
+ * The Tasks stream (Martin, 2026-12-08): every message in that topic is
+ * addressed to the Operations Unit's Task Manager Hat, the way an addressee
+ * in the Workspace stream reaches its Hat. It goes through the same
+ * Organization + Action Resolution as Cowork (resolveUnitRequest), with the
+ * Hat pre-addressed and replies kept in this topic ("thread" route). No data
+ * lookup, mode resolution or ENIG conversation runs here.
+ *
+ * Fails closed: without a registered Operations manifest declaring the Task
+ * Manager, nothing is dispatched. Stage 1 declares only a read Action, so a
+ * "continue" (an internal/write Action needing a WorkSession) is refused
+ * rather than started.
+ */
+async function routeTasksStream(env: Env, chatId: number, threadId: number, text: string): Promise<void> {
+  const unit = TASK_MANAGER.unit as Unit;
+  const manifest = findUnitManifest(unit);
+  if (!manifest || !manifest.hats[TASK_MANAGER.name]) {
+    await sendMessage(env, chatId, "The Task Manager isn't available in this worker yet -- nothing was done.", undefined, threadId);
+    return;
+  }
+  const result = await resolveUnitRequest(env, manifest, { chatId, threadId }, text, TASK_MANAGER.name, "thread");
+  if (result.kind === "continue") {
+    await sendMessage(env, chatId, "The Task Manager can only list open tasks so far -- adding or changing tasks isn't built yet. Nothing was changed.", undefined, threadId);
+  }
 }

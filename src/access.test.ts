@@ -224,7 +224,7 @@ test("an undeclared Action on a real Hat is a denial, never treated as un-gated"
 test("an unknown Unit, or a Unit with no such Hat, is a denial", () => {
   const env = fakeEnv();
   assert.throws(
-    () => evaluateAccess(env, request(), workSessionContext(work("Operations", "Anything", "whatever"))),
+    () => evaluateAccess(env, request(), workSessionContext(work("Creative & Design", "Anything", "whatever"))),
     /has no registered manifest/,
   );
   assert.throws(

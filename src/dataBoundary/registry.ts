@@ -217,6 +217,16 @@ export const SEMANTIC_TASK_REGISTRY: Readonly<Record<SemanticTaskId, SemanticTas
     description:
       "Generates web search queries for an on-demand discovery request, grounded in the canonical Acquisition Criteria and Martin's stated focus -- same non-diagnostic discipline as the fixed scheduled-discovery query set, never presupposing a negative diagnosis or naming a specific organisation.",
   },
+  "operations.intake_classification": {
+    id: "operations.intake_classification",
+    name: "Operations Intake Classification",
+    description: "Stage 1 candidate Hat identification among the Operations Unit's Hats. Unclassified (fails closed) until a sensitivity decision is recorded.",
+  },
+  "operations.hat_action_decision": {
+    id: "operations.hat_action_decision",
+    name: "Operations Hat Action Decision",
+    description: "Stage 2: picks which of the resolved Operations Hat's own declared actions a request needs. Unclassified (fails closed) until a sensitivity decision is recorded.",
+  },
   "business_development.intake_classification": {
     id: "business_development.intake_classification",
     name: "Business Development Intake Classification",

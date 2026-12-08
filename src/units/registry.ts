@@ -6,6 +6,7 @@ import { salesManifest } from "./sales/salesManifest";
 import { marketingManifest } from "./marketing/marketingManifest";
 import { strategyManifest } from "./strategy/strategyManifest";
 import { financeManifest } from "./finance/financeManifest";
+import { operationsManifest } from "./operations/operationsManifest";
 
 /**
  * The Unit Registry (ENIG Operating Model design doc, "The Unit
@@ -15,9 +16,8 @@ import { financeManifest } from "./finance/financeManifest";
  * has no runtime filesystem, so this cannot be literal auto-discovery.
  *
  * Only Units actually built on the manifest pattern appear here. Every
- * Unit except Creative & Design and Operations (both undefined -- see the
- * design doc's rollout order) is registered now, but several only
- * partially:
+ * Unit except Creative & Design (undefined -- see the design doc's rollout
+ * order) is registered now, but several only partially:
  *
  * - Business Development -- fully migrated: all three Hats, every
  *   chokepoint (entryHandler/readHandler/awaitingHandlers/
@@ -50,9 +50,13 @@ import { financeManifest } from "./finance/financeManifest";
  *   equivalent in handleDirectRequest's free-text Matter-token resolution,
  *   so folding it into the same declared action would be semantically
  *   wrong, not just inconvenient. See each manifest's own doc comment.
+ * - Operations (Martin, 2026-12-08) -- only its Task Management
+ *   Specialization's Task Manager Hat, with one read Action so far; the
+ *   Chief of Staff "ENIG" Hat stays outside the manifest. See
+ *   operationsManifest.ts.
  *
  * A Partial<Record<...>> lookup, not a total one, reflects that Creative
- * & Design and Operations simply don't exist yet.
+ * & Design simply doesn't exist yet.
  *
  * WHY THE TABLE IS BUILT LAZILY (do not "simplify" this back to a top-level
  * object literal):
@@ -77,7 +81,7 @@ import { financeManifest } from "./finance/financeManifest";
  * Building the table on first lookup instead means nothing reads a manifest
  * binding until every module in the cycle has finished evaluating, so ESM's
  * live bindings resolve normally. The registry's contents are unchanged: it is
- * still these six statically imported manifests, and still the one place that
+ * still these statically imported manifests, and still the one place that
  * changes when a manifest-based Unit is added or removed.
  */
 let manifestTable: Partial<Record<Unit, UnitManifest>> | undefined;
@@ -164,6 +168,7 @@ export function getUnitManifests(): Partial<Record<Unit, UnitManifest>> {
       Marketing: marketingManifest,
       Strategy: strategyManifest,
       Finance: financeManifest,
+      Operations: operationsManifest,
     });
   }
   return manifestTable;

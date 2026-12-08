@@ -710,7 +710,7 @@ async function handleUpdate(env: Env, update: TelegramUpdate): Promise<void> {
     const researchCommand = parseResearchCommand(text);
     if (researchCommand) {
       const stream = resolveStreamForThread(env, threadId);
-      if (stream === "dm" || stream === "operations" || stream === "unmapped") {
+      if (stream === "dm" || stream === "operations" || stream === "tasks" || stream === "unmapped") {
         await sendMessage(env, chatId, "Use /research or /deep_research in the Workspace topic (or a Unit topic), so your answers reach it.", undefined, threadId);
         return;
       }
