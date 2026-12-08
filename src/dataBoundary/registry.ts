@@ -227,6 +227,11 @@ export const SEMANTIC_TASK_REGISTRY: Readonly<Record<SemanticTaskId, SemanticTas
     name: "Operations Hat Action Decision",
     description: "Stage 2: picks which of the resolved Operations Hat's own declared actions a request needs, when the Tasks stream's fixed command words (add / done / move / list) do not already name one. business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08).",
   },
+  "operations.task_import": {
+    id: "operations.task_import",
+    name: "Task Manager Task Import",
+    description: "Picks out the tasks (name and date) in one Google Sheet or Doc Martin links to in the Tasks topic, for the period he names. Advice only: each task goes through his guided questions and is written only on his approval; when blocked, the Task Manager reads the file by fixed rules instead. business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08).",
+  },
   "operations.task_draft": {
     id: "operations.task_draft",
     name: "Task Manager Task Draft",

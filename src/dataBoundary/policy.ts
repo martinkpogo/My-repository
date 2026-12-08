@@ -63,6 +63,8 @@ export const PRODUCTION_TASK_SENSITIVITY: Readonly<Partial<Record<SemanticTaskId
   // details, and a blocked call falls back to the no-AI path.
   "operations.hat_action_decision": "business_sensitive",
   "operations.task_draft": "business_sensitive",
+  // Stage 3b (Martin, 2026-12-08): the text of a Sheet or Doc he links to.
+  "operations.task_import": "business_sensitive",
   "research.context_relevance": "business_sensitive",
   "research.protocol_selection": "business_sensitive",
   "research.plan_generation": "business_sensitive",
@@ -595,6 +597,7 @@ export const PRODUCTION_OUTBOUND_POLICY: Readonly<Partial<Record<SemanticTaskId,
   "marketing.hat_action_decision": "TOKEN_SAFE_RUNTIME",
   "operations.hat_action_decision": "TOKEN_SAFE_RUNTIME",
   "operations.task_draft": "TOKEN_SAFE_RUNTIME",
+  "operations.task_import": "TOKEN_SAFE_RUNTIME",
   "business_development.intake_classification": "TOKEN_SAFE_RUNTIME",
   "business_development.hat_action_decision": "TOKEN_SAFE_RUNTIME",
   "business_development.opportunity_qualification": "TOKEN_SAFE_RUNTIME",

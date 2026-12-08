@@ -3,6 +3,7 @@ import type { ActionDefinition } from "../../hats/actionRegistry";
 import type { HatManifest, UnitManifest } from "../unitManifest";
 import * as taskManager from "./taskManager";
 import * as taskWrites from "./taskWrites";
+import * as taskImport from "./taskImport";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 
 /**
@@ -27,7 +28,7 @@ import { TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames"
  * business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08); the intake
  * classification task is never called and stays unclassified (fail closed).
  */
-type TaskManagerAction = "list_open" | "add_task" | "update_task";
+type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks";
 
 /**
  * Each Action applies when the request names it (`requested_action`). In the
@@ -69,11 +70,22 @@ const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
     description:
       "Change one of Martin's open tasks -- mark it done or in progress, move its due date, or set its priority -- shown on a card and saved only when Martin taps Save.",
   },
+  {
+    name: "import_tasks",
+    responsibility: "task_management",
+    consequence: "write",
+    requiresApproval: true,
+    applicability: named("import_tasks"),
+    description:
+      "Add tasks from a Google Sheet or Doc Martin links to (e.g. a social media calendar): reads only that file, read-only, finds the tasks for the period he names, and goes through them one at a time with the guided questions, saving each only when Martin taps Save.",
+  },
 ];
 
 /** The fixed command words of the Tasks stream: the first word(s) of a message name the Action, with no AI. Undefined when none matches. */
 export function taskCommandFor(text: string): TaskManagerAction | undefined {
   const t = text.trim();
+  // A Google Sheet or Doc link means "tasks from this file", whatever words come with it.
+  if (/https?:\/\/docs\.google\.com\/(?:spreadsheets|document)\/d\//i.test(t)) return "import_tasks";
   if (/^(?:list|show|open tasks|tasks|what'?s open|what is open)\b/i.test(t)) return "list_open";
   if (/^(?:add|new|todo|to-do|task)\b/i.test(t)) return "add_task";
   if (/^(?:done|mark|move|update|change|set|complete|finish(?:ed)?)\b/i.test(t)) return "update_task";
@@ -82,7 +94,7 @@ export function taskCommandFor(text: string): TaskManagerAction | undefined {
 
 /** Shown when no command word matched and the AI could not say which Action a message needs. */
 export const TASK_COMMAND_HINT =
-  'Start your message with one of: "add …" (new task), "done …" / "move … to Friday" (change a task), or "list" (open tasks).';
+  'Start your message with one of: "add …" (new task), "done …" / "move … to Friday" (change a task), or "list" (open tasks). Or send a Google Sheet or Doc link to add tasks from it.';
 
 async function taskManagerReadHandler(env: Env, actionName: TaskManagerAction, _text: string): Promise<string> {
   switch (actionName) {
@@ -100,6 +112,8 @@ async function taskManagerEntryHandler(env: Env, state: WorkState, actionName: T
       return taskWrites.handleAddTaskRequest(env, state, text);
     case "update_task":
       return taskWrites.handleUpdateTaskRequest(env, state, text);
+    case "import_tasks":
+      return taskImport.handleImportTasksRequest(env, state, text);
     default:
       throw new Error(`${actionName}: not a write action declared by the Task Manager Hat.`);
   }

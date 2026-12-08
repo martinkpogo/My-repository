@@ -141,11 +141,11 @@ test("Task Manager S2: a task is matched only when exactly one open task fits", 
 
 // --- manifest ----------------------------------------------------------------
 
-test("Task Manager S2: the Hat declares list_open (read) and two approval-gated writes, each applying only when named", () => {
+test("Task Manager S2: the Hat declares list_open (read) and approval-gated writes, each applying only when named", () => {
   const hat = operationsManifest.hats["Task Manager"];
   assert.deepStrictEqual(
     hat.actions.map((a: any) => [a.name, a.consequence, a.requiresApproval]),
-    [["list_open", "read", false], ["add_task", "write", true], ["update_task", "write", true]],
+    [["list_open", "read", false], ["add_task", "write", true], ["update_task", "write", true], ["import_tasks", "write", true]],
   );
   for (const a of hat.actions) {
     assert.deepStrictEqual(a.applicability.conditions, [{ source: "work", field: "requested_action", operator: "equals", value: a.name }]);

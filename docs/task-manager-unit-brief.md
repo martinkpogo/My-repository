@@ -1,6 +1,6 @@
 # Operations Unit: Task Management — build brief
 
-Status: **approved by Martin 2026-12-08. Stage 1 built and deployed (PR #501). Stage 2 built (branch `ccr-bf623eb1-22quou`). Stages 3b and 4 not started. Gmail (3a) still blocked by B2.**
+Status: **approved by Martin 2026-12-08. Stage 1 built and deployed (PR #501). Stage 2 and the guided add built and deployed (PRs #502, #503). Stage 3b built (branch `ccr-bf623eb1-22quou`). Stage 4 not started. Gmail (3a) still blocked by B2.**
 Written: 2026-12-08, by Claude Code (Approach B, direct with Martin), from the decisions Martin made in the same session.
 Base commit: `330653c`. Branch: `ccr-bf623eb1-22quou`.
 
@@ -85,6 +85,7 @@ Actions `task_manager.draft_task` (AI extracts name/due/priority from Martin's m
 **Stage 3b — Read a named Google Sheet or Doc on request.**
 "Look at <sheet/doc link> and pull out tasks" → read via existing scopes → drafts go through Stage 2 approval.
 *Accept:* only the named file is read; no watch registration, no comment, no write to the file.
+*As built (Martin, 2026-12-08):* Action `import_tasks` (write, `requiresApproval`); a docs.google.com link names it. AI (`operations.task_import`, business_sensitive / TOKEN_SAFE_RUNTIME) with a no-AI fallback (sheet date/title/platform columns; Doc bullet and dated lines). Period from his words ("this week", "next week", "this month", "next N days"), default the next 14 days; at most 25 tasks. Each task keeps its name and date from the file and goes through the guided questions, with "All: …" buttons for the remaining tasks; ✅ saves it, ❌ skips it, Cancel stops the rest; a summary ends it.
 
 **Stage 3a — Gmail (blocked by B2).** Not to be started until Martin records a provider decision.
 
