@@ -56,4 +56,6 @@ export interface OperationsWorkState {
   pendingTask?: PendingTask;
   guide?: TaskGuide;
   importQueue?: TaskImportQueue;
+  /** Lines waiting to go out with the next message (see taskWrites.ts say), so each step is one Telegram message. */
+  notice?: string;
 }

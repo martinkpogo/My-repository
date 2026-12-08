@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert";
 import type { Env, WorkState } from "../../types";
 import { acceptAiImport, handleImportTasksRequest, inWindow, parseCellDate, parseImportWindow, tasksFromDocText, tasksFromSheetRows, tasksFromSheetTabs } from "./taskImport";
-import { handleTaskCardTap, handleTaskFieldReply } from "./taskWrites";
+import { handleTaskCardTap, handleTaskFieldReply, setSendRetryPausesForTest } from "./taskWrites";
 import { taskCommandFor } from "./operationsManifest";
 import { TASK_MANAGER_DEFINITION_PAGE_ID } from "./taskManagerNames";
 
@@ -215,8 +215,7 @@ test("Task Manager S3b: a calendar link reads only that sheet, lists the tasks f
   assert.ok(intro, "the list was sent");
   assert.match(intro.text, /1\. Instagram: Behind the scenes reel\n2\. LinkedIn: Case study carousel/);
   assert.ok(!intro.text.includes("Year in review"), "outside the period");
-  assert.match(log.sends.at(-2)!.text, /Task 1 of 2:\* Instagram: Behind the scenes reel · Wed, 9 Dec 2026/);
-  assert.match(log.sends.at(-1)!.text, /What priority\?/, "the date came from the calendar, so it isn't asked");
+  assert.match(log.sends.at(-1)!.text, /Task 1 of 2:\* Instagram: Behind the scenes reel · Wed, 9 Dec 2026\n\nWhat priority\?/, "one message: the task, then its first question (the date came from the calendar)");
   assert.ok(buttonsOf(log.sends.at(-1)!).includes("taskcard:w1:pri_High_all"), "same-for-all buttons are offered while tasks remain");
   assert.strictEqual(state.awaiting, "task_field");
   assert.strictEqual(taskWrites(log).length, 0);
@@ -236,12 +235,11 @@ test("Task Manager S3b: each task is saved only on its own ✅; 'All:' answers a
   state = await tap(state, "approve");
   assert.strictEqual(taskWrites(log).length, 1);
   assert.deepStrictEqual(taskWrites(log)[0]!.body.properties.Category, { select: { name: "Freelance" } });
-  // Task 2: only comments are asked now.
-  assert.match(log.sends.at(-2)!.text, /Task 2 of 3:\* LinkedIn: Case study carousel/);
-  assert.match(log.sends.at(-1)!.text, /Any comments\?/);
+  // Task 2: only comments are asked now, in the same message as the save note and the task header.
+  assert.match(log.sends.at(-1)!.text, /✅ Saved: Instagram: Behind the scenes reel\n\*Task 2 of 3:\* LinkedIn: Case study carousel[^\n]*\n\nAny comments\?/);
   state = await tap(state, "notes_skip");
   state = await tap(state, "reject");
-  assert.match(log.sends.at(-3)!.text, /Skipped: LinkedIn: Case study carousel/);
+  assert.match(log.sends.at(-1)!.text, /^Hat: Task Manager\.\n\nSkipped: LinkedIn: Case study carousel\n\*Task 3 of 3:\*/);
   assert.strictEqual(taskWrites(log).length, 1, "a skipped task is not written");
   // Task 3 (the last): no "All:" buttons, since nothing remains after it.
   assert.ok(!buttonsOf(log.sends.at(-1)!).some((v: string) => v.endsWith("_all")));
@@ -396,4 +394,54 @@ test("Task Manager S3c: Save all after some tasks were already saved one by one 
   state = await tap(state, "bulkok");
   assert.strictEqual(taskWrites(log).length, 3);
   assert.match(log.sends.at(-1)!.text, /Done\. Saved 3 of 3 tasks\./);
+});
+
+// --- one message per step, and retries (Martin, 2026-12-08: a 24-task import hit Telegram's rate limit) ---
+
+test("Task Manager S3d: going through an import sends one message per tap", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
+  state = await tap(state, "pri_High_all");
+  state = await tap(state, "cat_2_all");
+  let before = log.sends.length;
+  state = await tap(state, "notes_skip");
+  assert.strictEqual(log.sends.length - before, 1, "answering a question: one message");
+  before = log.sends.length;
+  state = await tap(state, "approve");
+  assert.strictEqual(log.sends.length - before, 1, "saving and moving to the next task: one message");
+  before = log.sends.length;
+  state = await tap(state, "reject");
+  assert.strictEqual(log.sends.length - before, 1, "skipping and moving on: one message");
+});
+
+test("Task Manager S3d: a message Telegram refuses is sent again, so the buttons arrive", async (t) => {
+  setSendRetryPausesForTest([0, 0, 0]);
+  t.after(() => setSendRetryPausesForTest([0, 3_000, 12_000]));
+  const log = mockFetch(t, sheet(CALENDAR));
+  let refusals = 2;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: any) => {
+    if (String(url).endsWith("/sendMessage") && refusals > 0) {
+      refusals -= 1;
+      return new Response(JSON.stringify({ ok: false, error_code: 429, description: "Too Many Requests: retry after 1" }), { status: 429 });
+    }
+    return original(url, init);
+  }) as any;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
+  assert.ok(log.sends.some((m) => /Found 3 tasks/.test(m.text)), "the refused list was sent again and delivered");
+});
+
+test("Task Manager S3d: typing cancel ends an import; typing resend repeats the waiting question", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
+  state = await handleTaskFieldReply(fakeEnv(), state, "resend", NOW);
+  assert.match(log.sends.at(-1)!.text, /What priority\?/);
+  assert.strictEqual(state.awaiting, "task_field");
+  state = await handleTaskFieldReply(fakeEnv(), state, "cancel", NOW);
+  assert.strictEqual(state.stage, "cancelled");
+  assert.match(log.sends.at(-1)!.text, /Stopped\. Saved 0 of 3 tasks\./);
+  assert.strictEqual(taskWrites(log).length, 0);
 });
