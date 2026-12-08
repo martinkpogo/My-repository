@@ -45,6 +45,42 @@ function operationsOf(state: WorkState): OperationsWorkState {
   return state.operations;
 }
 
+/**
+ * Sends the next step's message, with any notice waiting to go with it (e.g.
+ * "✅ Saved: …" and "Task 3 of 24: …" during an import) folded into the same
+ * message, so each tap costs one Telegram message (Martin, 2026-12-08: a
+ * 24-task import hit Telegram's per-group rate limit and a question was lost).
+ * A refused send is retried after a pause rather than leaving Martin with no
+ * buttons to carry on.
+ */
+async function say(env: Env, state: WorkState, text: string, buttons?: InlineButton[][]): Promise<void> {
+  const ops = operationsOf(state);
+  const full = ops.notice ? `${ops.notice}\n\n${text}` : text;
+  ops.notice = undefined;
+  for (const pause of SEND_RETRY_PAUSES_MS) {
+    if (pause > 0) await sleep(pause);
+    if ((await sendHatMessage(env, target(state), full, buttons)) !== undefined) return;
+  }
+  console.error(`Task Manager: a message could not be delivered after ${SEND_RETRY_PAUSES_MS.length} tries (work ${state.workId})`);
+}
+
+/** Notes a line to go out with the next message instead of on its own. */
+function note(state: WorkState, line: string): void {
+  const ops = operationsOf(state);
+  ops.notice = ops.notice ? `${ops.notice}\n${line}` : line;
+}
+
+/** Pauses before each send attempt: at once, then after Telegram has had time to lift a rate limit. */
+export let SEND_RETRY_PAUSES_MS = [0, 3_000, 12_000];
+/** Test seam: lets tests run without real pauses. */
+export function setSendRetryPausesForTest(pauses: number[]): void {
+  SEND_RETRY_PAUSES_MS = pauses;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function target(state: WorkState): HatMessageTarget {
   return { chatId: state.chatId, threadId: state.threadId, hat: TASK_MANAGER_HAT_NAME, workId: state.workId };
 }
@@ -289,7 +325,7 @@ async function sendCard(env: Env, state: WorkState, pending: PendingTask, messag
   operationsOf(state).pendingTask = pending;
   state.stage = "awaiting_task_approval";
   state.pendingActionSummary = { label, message, buttons, createdAt: new Date().toISOString() };
-  await sendHatMessage(env, target(state), message, buttons);
+  await say(env, state, message, buttons);
   return state;
 }
 
@@ -381,7 +417,7 @@ async function ask(env: Env, state: WorkState, field: TaskField, prefix = ""): P
   state.stage = "awaiting_task_detail";
   const queue = state.operations?.importQueue;
   const question = questionFor(field, state.workId, Boolean(queue && queue.remaining.length > 0));
-  await sendHatMessage(env, target(state), `${prefix}${question.text}`, question.buttons);
+  await say(env, state, `${prefix}${question.text}`, question.buttons);
   return state;
 }
 
@@ -414,6 +450,9 @@ export async function handleTaskFieldReply(env: Env, state: WorkState, text: str
     await sendHatMessage(env, target(state), "I'm not waiting for a task detail any more. Start again with \"add …\".");
     return state;
   }
+  if (/^\s*(?:cancel|stop|quit)\s*[.!]*\s*$/i.test(text)) return handleGuideTap(env, state, "cancel", now);
+  // "resend" (or "?") repeats the waiting question, e.g. when Telegram dropped it.
+  if (/^\s*(?:resend|again|\?)\s*$/i.test(text)) return ask(env, state, field);
   const today = localDate(now, taskTimeZone(env));
   const skip = SKIP_WORDS.test(text);
   switch (field) {
@@ -481,11 +520,8 @@ async function handleGuideTap(env: Env, state: WorkState, value: string, now: Da
     operationsOf(state).importQueue = undefined;
     state.awaiting = undefined;
     state.stage = "cancelled";
-    await sendHatMessage(
-      env,
-      target(state),
-      queue ? `Stopped. ${savedLine(queue)} The rest were not added.` : "Cancelled. Nothing was saved.",
-    );
+    operationsOf(state).notice = undefined;
+    await say(env, state, queue ? `Stopped. ${savedLine(queue)} The rest were not added.` : "Cancelled. Nothing was saved.");
     return state;
   }
   if (value.startsWith("ed_")) {
@@ -648,7 +684,7 @@ export async function handleTaskCardTap(env: Env, state: WorkState, approved: bo
   if (!approved) {
     state.stage = "cancelled";
     if (state.operations?.importQueue) {
-      await sendHatMessage(env, target(state), `Skipped: ${escapeTelegramMarkdown(pending.name)}`);
+      note(state, `Skipped: ${escapeTelegramMarkdown(pending.name)}`);
       return advanceImport(env, state, false, now);
     }
     await sendHatMessage(env, target(state), pending.kind === "create" ? "Cancelled. Nothing was saved." : `Cancelled. ${escapeTelegramMarkdown(pending.name)} is unchanged.`);
@@ -732,8 +768,13 @@ export async function handleTaskCardTap(env: Env, state: WorkState, approved: bo
     outcome: "Complete",
     workId: state.workId,
   });
-  await sendHatMessage(env, target(state), pending.kind === "create" ? `✅ Saved: ${escapeTelegramMarkdown(pending.name)}` : `✅ Updated: ${escapeTelegramMarkdown(pending.name)}`);
-  return state.operations?.importQueue ? advanceImport(env, state, true, now) : state;
+  const done = pending.kind === "create" ? `✅ Saved: ${escapeTelegramMarkdown(pending.name)}` : `✅ Updated: ${escapeTelegramMarkdown(pending.name)}`;
+  if (state.operations?.importQueue) {
+    note(state, done);
+    return advanceImport(env, state, true, now);
+  }
+  await say(env, state, done);
+  return state;
 }
 
 // --- tasks from a Google Sheet or Doc (Stage 3b) ------------------------------
@@ -749,7 +790,7 @@ function savedLine(queue: TaskImportQueue): string {
  */
 export async function startTaskImport(env: Env, state: WorkState, items: TaskDraft[], intro: string, now: Date = new Date()): Promise<WorkState> {
   operationsOf(state).importQueue = { remaining: [...items], total: items.length, done: 0, saved: 0, sameForAll: { fields: [], values: {} } };
-  await sendHatMessage(env, target(state), intro);
+  await say(env, state, intro);
   return nextImported(env, state, now);
 }
 
@@ -863,7 +904,7 @@ async function handleBulkTap(env: Env, state: WorkState, value: string, now: Dat
     failed.length ? `\n\n⚠️ Not saved (the write failed): ${failed.map(escapeTelegramMarkdown).join("; ")}. Add them again if you want them.` : "",
     unchecked.length ? `\n\n⚠️ Saved, but please check in Notion: ${unchecked.map(escapeTelegramMarkdown).join("; ")}.` : "",
   ].join("");
-  await sendHatMessage(env, target(state), `Done. Saved ${saved} of ${queue.total} task${queue.total === 1 ? "" : "s"}.${notes}`);
+  await say(env, state, `Done. Saved ${saved} of ${queue.total} task${queue.total === 1 ? "" : "s"}.${notes}`);
   return state;
 }
 
@@ -875,7 +916,7 @@ async function nextImported(env: Env, state: WorkState, now: Date): Promise<Work
     operationsOf(state).guide = undefined;
     state.awaiting = undefined;
     state.stage = "complete";
-    await sendHatMessage(env, target(state), `Done. ${savedLine(queue)}`);
+    await say(env, state, `Done. ${savedLine(queue)}`);
     return state;
   }
   const draft: TaskDraft = { ...item };
@@ -885,11 +926,7 @@ async function nextImported(env: Env, state: WorkState, now: Date): Promise<Work
   const asked = FIELD_ORDER.filter((field) => draft[field] !== undefined || queue.sameForAll.fields.includes(field));
   operationsOf(state).guide = { draft, asked };
   const position = queue.total - queue.remaining.length;
-  await sendHatMessage(
-    env,
-    target(state),
-    `*Task ${position} of ${queue.total}:* ${escapeTelegramMarkdown(draft.name ?? "(no name)")}${draft.due ? ` · ${formatDate(draft.due)}` : ""}`,
-  );
+  note(state, `*Task ${position} of ${queue.total}:* ${escapeTelegramMarkdown(draft.name ?? "(no name)")}${draft.due ? ` · ${formatDate(draft.due)}` : ""}`);
   return askNext(env, state, now);
 }
 
