@@ -64,11 +64,12 @@ interface Log {
 /** Google returns `google`; Notion echoes a saved row; the AI provider is refused, as a blocked call would be. */
 function mockFetch(t: any, google: (url: string) => Response): Log {
   const log: Log = { urls: [], sends: [], writes: [], googleWrites: 0 };
+  const pagesById = new Map<string, any>();
   const original = globalThis.fetch;
   globalThis.fetch = (async (url: string, init: any) => {
     const u = String(url);
     log.urls.push(u);
-    const body = init?.body ? JSON.parse(init.body) : undefined;
+    let body = init?.body ? JSON.parse(init.body) : undefined;
     if (u.includes("api.telegram.org")) {
       if (u.endsWith("/sendMessage")) log.sends.push(body);
       return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
@@ -80,10 +81,20 @@ function mockFetch(t: any, google: (url: string) => Response): Log {
     if (u.includes("api.notion.com")) {
       const method = init?.method ?? "GET";
       if (method !== "GET") log.writes.push({ method, url: u, body });
-      const name = body?.properties?.["Task name"]?.title?.[0]?.text?.content ?? "";
+      // A read-back returns what was saved under that page id.
+      let saved = body;
+      let id = `page-${log.writes.length}`;
+      if (method === "GET") {
+        id = u.split("/pages/")[1] ?? "";
+        saved = pagesById.get(id);
+      } else if (body?.parent?.data_source_id === TASKS_DS) {
+        pagesById.set(id, body);
+      }
+      const name = saved?.properties?.["Task name"]?.title?.[0]?.text?.content ?? "";
+      body = saved;
       return new Response(
         JSON.stringify({
-          id: "new-page",
+          id,
           parent: { type: "data_source_id", data_source_id: TASKS_DS },
           properties: {
             "Task name": { title: [{ plain_text: name }] },
@@ -314,4 +325,75 @@ test("Task Manager S3b: every visible tab is read, and with several tabs each ta
   assert.ok(batch.includes(encodeURIComponent("'META'!A1:Z1000")) && batch.includes(encodeURIComponent("'TikTok'!A1:Z1000")));
   assert.ok(!batch.includes("Old"), "a hidden tab is not read");
   assert.ok(log.sends.some((m) => /Found 3 tasks for this week:\n1\. META: Giving back post\n2\. TikTok: Q&A clip\n3\. TikTok: Myth busting skit/.test(m.text)));
+});
+
+// --- Save all remaining (Martin, 2026-12-08) ----------------------------------
+
+async function allSetForAll(t: any) {
+  const log = mockFetch(t, sheet(CALENDAR));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
+  state = await tap(state, "pri_High_all");
+  state = await tap(state, "cat_2_all");
+  state = await tap(state, "notes_skip_all");
+  return { log, state };
+}
+
+test("Task Manager S3c: once priority, category and comments are set for all, the card offers ⏩ Save all remaining -- not before", async (t) => {
+  const log = mockFetch(t, sheet(CALENDAR));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
+  state = await tap(state, "pri_High_all");
+  state = await tap(state, "cat_2");
+  state = await tap(state, "notes_skip_all");
+  assert.ok(!buttonsOf(log.sends.at(-1)!).includes("taskcard:w1:saveall"), "category was answered for this task only");
+  const { log: log2 } = await allSetForAll(t);
+  const card = log2.sends.at(-1)!;
+  assert.match(card.text, /New task — draft/);
+  assert.ok(buttonsOf(card).includes("taskcard:w1:saveall"));
+  assert.ok(card.reply_markup.inline_keyboard.flat().some((b: any) => b.text === "⏩ Save all remaining (3)"));
+});
+
+test("Task Manager S3c: ⏩ shows every task and the shared details on one list, writing nothing; ↩ Back returns to the card", async (t) => {
+  const { log, state: s0 } = await allSetForAll(t);
+  let state = await tap(s0, "saveall");
+  const list = log.sends.at(-1)!;
+  assert.match(list.text, /Save all 3 tasks\?/);
+  assert.match(list.text, /Priority: High · Category: Client work · Comments: none/);
+  assert.match(list.text, /1\. Instagram: Behind the scenes reel · Wed, 9 Dec 2026\n2\. LinkedIn: Case study carousel · Thu, 10 Dec 2026\n3\. Instagram: Year in review · Wed, 30 Dec 2026/);
+  assert.deepStrictEqual(buttonsOf(list), ["taskcard:w1:bulkok", "taskcard:w1:bulkback"]);
+  assert.strictEqual(taskWrites(log).length, 0, "nothing before ✅ Save all");
+  state = await tap(state, "bulkback");
+  assert.match(log.sends.at(-1)!.text, /New task — draft[\s\S]*Instagram: Behind the scenes reel/);
+  assert.strictEqual(taskWrites(log).length, 0);
+});
+
+test("Task Manager S3c: ✅ Save all writes each task once with the shared details, reads each back, and ends the import", async (t) => {
+  const { log, state: s0 } = await allSetForAll(t);
+  let state = await tap(s0, "saveall");
+  state = await tap(state, "bulkok");
+  const written = taskWrites(log);
+  assert.deepStrictEqual(
+    written.map((w) => w.body.properties["Task name"].title[0].text.content),
+    ["Instagram: Behind the scenes reel", "LinkedIn: Case study carousel", "Instagram: Year in review"],
+  );
+  for (const w of written) {
+    assert.deepStrictEqual(w.body.properties.Priority, { select: { name: "High" } });
+    assert.deepStrictEqual(w.body.properties.Category, { select: { name: "Client work" } });
+    assert.strictEqual(w.body.properties.Notes, undefined);
+  }
+  assert.deepStrictEqual(written[2]!.body.properties.Due, { date: { start: "2026-12-30" } });
+  assert.match(log.sends.at(-1)!.text, /^Hat: Task Manager\.\n\nDone\. Saved 3 of 3 tasks\.$/);
+  assert.strictEqual(state.stage, "complete");
+  assert.strictEqual(state.operations?.importQueue, undefined);
+  await tap(state, "bulkok");
+  assert.strictEqual(taskWrites(log).length, 3, "a second tap writes nothing");
+});
+
+test("Task Manager S3c: Save all after some tasks were already saved one by one counts them all", async (t) => {
+  const { log, state: s0 } = await allSetForAll(t);
+  let state = await tap(s0, "approve");
+  state = await tap(state, "saveall");
+  assert.match(log.sends.at(-1)!.text, /Save all 2 tasks\?/);
+  state = await tap(state, "bulkok");
+  assert.strictEqual(taskWrites(log).length, 3);
+  assert.match(log.sends.at(-1)!.text, /Done\. Saved 3 of 3 tasks\./);
 });
