@@ -1,6 +1,6 @@
-# Operations Unit: Task Management — build brief (DRAFT, awaiting Martin's approval)
+# Operations Unit: Task Management — build brief
 
-Status: **draft for approval. No implementation may start until Martin approves this brief and resolves the blockers in §0.**
+Status: **approved by Martin 2026-12-08. Stage 1 built (branch `ccr-bf623eb1-22quou`); Stages 2-4 not started. Gmail (3a) still blocked by B2.**
 Written: 2026-12-08, by Claude Code (Approach B, direct with Martin), from the decisions Martin made in the same session.
 Base commit: `330653c`. Branch: `ccr-bf623eb1-22quou`.
 
@@ -27,7 +27,9 @@ Martin has no single place where tasks from chat and other sources are captured,
 
 1. **Placement:** under the **Operations** Unit (already defined in Notion with Chief of Staff / ENIG and Result Verification, but with no manifest in code), adding Specialization **Task Management** and one Hat, **Task Manager**. Built on the Unit Manifest / Action Registry (the only sanctioned mechanism). Not a client-delivery Unit.
    - The **Operations stream (topic 588) is unchanged**: it stays background telemetry only. The Operations *Unit* and the Operations *stream* are separate things; a stream is still Infrastructure, not Organization.
-2. **Telegram topic:** "Task Manager", `message_thread_id` **2456** in the ENIG HQ supergroup (`TELEGRAM_GROUP_CHAT_ID`), confirmed from the worker's logs ("Message received: chat -1004435157576, thread 2456"). Mapped via `UNIT_TOPIC_MAP` by changing the existing `"Operations": 14` placeholder entry to `"Operations": 2456` (Martin, 2026-12-08). `OPERATIONS_TOPIC_ID = "588"` is not changed.
+2. **Telegram topic: a third Telegram Stream, "tasks"** (Martin, 2026-12-08, chosen over addressing the Task Manager by name in the Workspace topic). Topic "Task Manager", `message_thread_id` **2456** in the ENIG HQ supergroup, confirmed from the worker's logs ("Message received: chat -1004435157576, thread 2456"), configured as `TASKS_TOPIC_ID = "2456"`. Every message in that stream goes to the Operations Unit's Task Manager Hat, and its replies stay in that topic.
+   - **Correction to the earlier plan:** `UNIT_TOPIC_MAP` does not route interactive messages (it is read only by Handoff pickup, and skips "Operations" by design), so the earlier "Operations 14 → 2456" change would have done nothing and is dropped. Interactive routing is by Stream (`resolveStreamForThread`), and before this decision only the Workspace (604) and Operations (588) streams existed.
+   - The rule "a thread id names a Stream, never a Unit" is kept: "tasks" is a Stream whose messages are addressed to one Hat, in the same way the Workspace stream resolves an addressee. No Unit is inferred from a thread id.
 3. **Sources:** Martin's messages in the topic; Google Sheets calendars and Google Docs **only when Martin names the file and asks** (read-only); Gmail (blocked by B2).
 4. **Approval:** every new or changed task is shown as a draft with ✅ / ✏️ buttons and written to Notion only after Martin's ✅ — the existing approval mechanism (`mintApprovalProofForWork`, `requiresApproval` on the write Action), not a new one.
 5. **Daily summary:** added to the existing morning brief (`src/morningBrief.ts`, existing `*/30` cron) — no new scheduler.
@@ -51,7 +53,7 @@ The data source ID goes into `wrangler.toml` as `TASKS_DATA_SOURCE_ID = "430cb00
 
 ## 4. Scope
 
-New: `src/units/operations/` (manifest, Hat, state, tests). Edited (announced, integration-owned): `src/units/registry.ts` (and `src/types.ts` only if the manifest needs a type), `wrangler.toml` (`UNIT_TOPIC_MAP`, `TASKS_DATA_SOURCE_ID`), `src/morningBrief.ts` (Stage 4 only), `docs/enig-operating-model.md`.
+New: `src/units/operations/` (manifest, Hat, state, tests). Edited (announced, integration-owned): `src/units/registry.ts`, `src/types.ts` (Env vars), `src/sessionRouting.ts` (the "tasks" Stream), `src/router.ts` (its branch), `src/units/dispatch.ts` (replies in the stream's own topic), `src/access.ts` (Tasks as a governed source), `src/hats/registry.ts`, `wrangler.toml` (`UNIT_TOPIC_MAP`, `TASKS_DATA_SOURCE_ID`), `src/morningBrief.ts` (Stage 4 only), `docs/enig-operating-model.md`.
 
 ## 5. No-change scope
 
@@ -72,7 +74,7 @@ New: `src/units/operations/` (manifest, Hat, state, tests). Edited (announced, i
 ## 7. Stages (in order; each independently verifiable)
 
 **Stage 1 — Unit skeleton + "what's open?" (read-only).**
-Operations manifest added to the registry (Operations is already in the Unit union), Specialization Task Management, one Hat ("Task Manager"); `UNIT_TOPIC_MAP` Operations 14 → 2456. Messages in the topic route to the Unit. Action `task_manager.list_open`: queries the Tasks data source (Status ≠ Done), replies with tasks grouped Overdue / Today / This week / Later. No Notion writes.
+Operations manifest added to the registry (Operations is already in the Unit union), Specialization Task Management, one Hat ("Task Manager"); the "tasks" Stream (`TASKS_TOPIC_ID`) routes every message in topic 2456 to that Hat and replies there; the Tasks database becomes a governed Access source (read in Stage 1). Messages in the topic route to the Unit. Action `task_manager.list_open`: queries the Tasks data source (Status ≠ Done), replies with tasks grouped Overdue / Today / This week / Later. No Notion writes.
 *Accept:* a message in topic 2456 no longer gets "This topic isn't mapped to a Stream yet."; "what's open?" lists tasks from the Tasks database; Workspace/Operations topics unchanged.
 
 **Stage 2 — Add and update tasks, with approval.**

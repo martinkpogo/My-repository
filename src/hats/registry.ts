@@ -74,6 +74,8 @@ export const STRATEGY_ANALYST: HatIdentity = { name: "Strategy Analyst", unit: "
 // carried the Hat name and specialization concatenated into one `name`
 // string ("X Manager — Y Development"); split out here to match the
 // canonical HatIdentity shape.
+/** Operations / Task Management (Martin, 2026-12-08). Hat Definition: Notion "Operations — Task Manager". */
+export const TASK_MANAGER: HatIdentity = { name: "Task Manager", unit: "Operations", specialization: "Task Management" };
 export const BD_OPPORTUNITY_DEVELOPMENT: HatIdentity = { name: "Business Development Manager", unit: "Business Development", specialization: "Opportunity Development" };
 export const BD_PARTNERSHIP_DEVELOPMENT: HatIdentity = { name: "Partnerships Manager", unit: "Business Development", specialization: "Partnership Development" };
 export const BD_GROWTH_MARKET_DEVELOPMENT: HatIdentity = {
@@ -99,6 +101,7 @@ export const ALL_HATS: HatIdentity[] = [
   VALUE_BASED_PRICING_ASSESSOR,
   PAYMENTS_CLERK,
   STRATEGY_ANALYST,
+  TASK_MANAGER,
   BD_OPPORTUNITY_DEVELOPMENT,
   BD_PARTNERSHIP_DEVELOPMENT,
   BD_GROWTH_MARKET_DEVELOPMENT,

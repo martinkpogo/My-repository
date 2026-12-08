@@ -117,6 +117,24 @@ interface DispatchTarget {
 }
 
 /**
+ * Where a Cowork-style resolution sends its replies. "workspace" is the
+ * default and the only route before 2026-12-08: replies go to the Workspace
+ * stream. "thread" sends them to the request's own chat/topic instead -- used
+ * by a Stream whose messages are addressed to one Hat (the Tasks stream), so
+ * the Task Manager answers in the topic Martin wrote in. Only the reply
+ * target differs: resolution, Access and approval are unchanged.
+ */
+export type ReplyRoute = "workspace" | "thread";
+
+async function sendRoutedHatMessage(env: Env, route: ReplyRoute, target: DispatchTarget & { hat?: string }, text: string): Promise<void> {
+  if (route === "thread") {
+    await sendHatMessage(env, target, text);
+  } else {
+    await sendWorkspaceHatMessage(env, target, text);
+  }
+}
+
+/**
  * An intake interpretation of WHICH Hat a request belongs to (Stage 1).
  * Untrusted input: the Organization boundary validates these candidates
  * against the Unit's own manifest and can only reject them -- never fall
@@ -214,6 +232,7 @@ async function organizationFailedCowork(
   target: DispatchTarget,
   failure: { reason: OrganizationFailureReason; detail: string },
   interpretation: HatInterpretation | undefined,
+  route: ReplyRoute = "workspace",
 ): Promise<UnitDispatchResult> {
   if (failure.reason === "ambiguous_ownership") {
     const reasonText =
@@ -228,10 +247,10 @@ async function organizationFailedCowork(
       decisionRationale: reasonText,
       outcome: "Blocked",
     });
-    await sendWorkspaceHatMessage(env, target, `I'm not sure which ${manifest.unit} Hat this belongs to -- ${reasonText} Can you clarify what's needed?`);
+    await sendRoutedHatMessage(env, route, target, `I'm not sure which ${manifest.unit} Hat this belongs to -- ${reasonText} Can you clarify what's needed?`);
     return { kind: "handled" };
   }
-  await sendWorkspaceHatMessage(env, target, failure.detail);
+  await sendRoutedHatMessage(env, route, target, failure.detail);
   return { kind: "handled" };
 }
 
@@ -249,6 +268,7 @@ async function actionFailedCowork(
   target: DispatchTarget,
   failure: { reason: ActionFailureReason; detail: string },
   interpretationReason: string | undefined,
+  route: ReplyRoute = "workspace",
 ): Promise<UnitDispatchResult> {
   const reasonText =
     interpretationReason ??
@@ -260,7 +280,7 @@ async function actionFailedCowork(
     decisionRationale: reasonText,
     outcome: "Blocked",
   });
-  await sendWorkspaceHatMessage(env, { ...target, hat: hatName }, `I'm not sure what to do here -- ${reasonText} Can you clarify?`);
+  await sendRoutedHatMessage(env, route, { ...target, hat: hatName }, `I'm not sure what to do here -- ${reasonText} Can you clarify?`);
   return { kind: "handled" };
 }
 
@@ -279,8 +299,12 @@ async function dispatchResolvedAction(
   execution: ActionExecutionContext,
   text: string,
   mode: WorkMode,
+  route: ReplyRoute = "workspace",
 ): Promise<UnitDispatchResult> {
   const actionName = execution.action.action_id;
+  // Chat always replies where the message came from; Cowork does too when
+  // its caller asked for the "thread" route (the Tasks stream).
+  const replyInThread = mode === "chat" || route === "thread";
   // A read Action runs here, so its declared Skills are bound here: the same
   // check handleUnitAction applies to write/internal Actions, before any
   // handler can run. An Action declaring none binds the empty set.
@@ -293,7 +317,7 @@ async function dispatchResolvedAction(
       if (!(err instanceof SkillResolutionError)) throw err;
       console.error(`dispatchResolvedAction: required Skill resolution failed for ${actionName}: ${err.reason}`);
       if (mode === "chat") return { kind: "ambiguous" };
-      await sendWorkspaceHatMessage(env, { ...target, hat: hatName }, "A Skill this action requires could not be verified -- nothing was run.");
+      await sendRoutedHatMessage(env, route, { ...target, hat: hatName }, "A Skill this action requires could not be verified -- nothing was run.");
       return { kind: "handled" };
     }
   }
@@ -304,7 +328,7 @@ async function dispatchResolvedAction(
   // no Work yet, so the status lives on a local holder. Chat mode is left
   // exactly as it was: its contract is one reply, to wherever the message
   // came from, and the status/typing would go to the Workspace stream.
-  const isRead = declaredAction?.consequence === "read" && mode !== "chat";
+  const isRead = declaredAction?.consequence === "read" && !replyInThread;
   const readStatus: WorkStatusHolder = { chatId: target.chatId };
   if (isRead) await startWorkStatus(env, readStatus, hatName, `${hatName} — ${actionName}`, `Running ${actionName.replace(/_/g, " ")}`);
   let dispatchResult: Awaited<ReturnType<typeof dispatchAction>>;
@@ -313,7 +337,7 @@ async function dispatchResolvedAction(
     // Chat-mode reads have no Work: they get the universal live status in
     // their own chat/topic instead (src/runtime/liveStatus.ts), removed once
     // the answer is ready.
-    const chatRead = declaredAction?.consequence === "read" && mode === "chat";
+    const chatRead = declaredAction?.consequence === "read" && replyInThread;
     dispatchResult = isRead
       ? await withWorkspaceTypingIndicator(env, run)
       : chatRead
@@ -330,7 +354,7 @@ async function dispatchResolvedAction(
     // Unreachable: Resolution only ever returns manifest-exposed Actions.
     // Fail closed/silent anyway rather than silently continuing.
     if (mode === "chat") return { kind: "ambiguous" };
-    await sendWorkspaceHatMessage(env, { ...target, hat: hatName }, `"${actionName}" isn't a registered action on this Hat.`);
+    await sendRoutedHatMessage(env, route, { ...target, hat: hatName }, `"${actionName}" isn't a registered action on this Hat.`);
     return { kind: "handled" };
   }
 
@@ -342,7 +366,7 @@ async function dispatchResolvedAction(
     // read handler always returns non-empty text, so this is additive,
     // never a behavior change for them.
     if (dispatchResult.reply.trim().length > 0) {
-      if (mode === "chat") {
+      if (replyInThread) {
         await sendHatMessage(env, { ...target, hat: hatName }, dispatchResult.reply);
       } else {
         await sendWorkspaceHatMessage(env, { ...target, hat: hatName }, dispatchResult.reply);
@@ -368,6 +392,8 @@ export async function resolveUnitRequest(
   target: DispatchTarget,
   text: string,
   priorHat?: string,
+  /** Where replies go; "workspace" (the default) unless a Stream addressed to one Hat asks for "thread". */
+  route: ReplyRoute = "workspace",
 ): Promise<UnitDispatchResult> {
   // 1. Organization resolution (Unit/Hat/Responsibility). Stage 1's
   // candidates, when consulted, are validated here -- not authority.
@@ -375,7 +401,7 @@ export async function resolveUnitRequest(
   let contract = contractForRequest(text, "cowork", manifest, priorHat, interpretation);
   const organization = resolveOrganization(contract, manifest);
   if (organization.kind === "failed") {
-    return organizationFailedCowork(env, manifest, target, organization, interpretation);
+    return organizationFailedCowork(env, manifest, target, organization, interpretation, route);
   }
   const org = organization.organization;
   const hat = manifest.hats[org.hat]!; // resolveOrganization only returns a Hat this manifest declares
@@ -407,13 +433,14 @@ export async function resolveUnitRequest(
       target,
       { reason: "zero_applicable", detail: "no declared Action of this Hat is applicable, even after an intake interpretation" },
       interpretationReason,
+      route,
     );
   }
   if (resolution.kind === "failed") {
-    return actionFailedCowork(env, manifest, org.hat, target, resolution, interpretationReason);
+    return actionFailedCowork(env, manifest, org.hat, target, resolution, interpretationReason, route);
   }
 
-  return dispatchResolvedAction(env, hat, org.hat, target, resolution.execution, text, "cowork");
+  return dispatchResolvedAction(env, hat, org.hat, target, resolution.execution, text, "cowork", route);
 }
 
 /**

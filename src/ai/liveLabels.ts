@@ -46,6 +46,8 @@ export const AI_TASK_LIVE_LABELS: Partial<Record<SemanticTaskId, string>> = {
   "action.google_sheet_comment_edit": "Working out the edit the comment asks for",
   "lead.discovery_ondemand_intake": "Reading what kind of leads you want",
   "lead.discovery_ondemand_query_generation": "Planning the lead searches",
+  "operations.intake_classification": "Working out which Operations Hat fits",
+  "operations.hat_action_decision": "Working out what the Operations Hat should do",
   "business_development.intake_classification": "Working out which Business Development Hat fits",
   "business_development.hat_action_decision": "Writing the draft, or deciding to pass it on or ask you",
   "business_development.opportunity_qualification": "Checking the evidence for the opportunity",

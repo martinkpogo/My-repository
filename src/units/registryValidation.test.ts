@@ -105,8 +105,8 @@ test("registry build: the real registry builds cleanly -- every Hat of every reg
   const registry = getUnitManifests();
   assert.deepStrictEqual(
     Object.keys(registry).sort(),
-    ["Business Development", "Finance", "Marketing", "Sales", "Strategy"],
-    "the five registered Units all build",
+    ["Business Development", "Finance", "Marketing", "Operations", "Sales", "Strategy"],
+    "the six registered Units all build",
   );
 });
 

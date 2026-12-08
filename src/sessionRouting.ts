@@ -272,11 +272,15 @@ export async function dispatchScheduledPickup(
   return kind;
 }
 
-export type StreamType = "workspace" | "operations" | "dm" | "unmapped";
+export type StreamType = "workspace" | "operations" | "tasks" | "dm" | "unmapped";
 
 /**
- * Resolves a Telegram message_thread_id to its Telegram Stream ("workspace" | "operations" | "dm" | "unmapped").
+ * Resolves a Telegram message_thread_id to its Telegram Stream ("workspace" | "operations" | "tasks" | "dm" | "unmapped").
  * Thread IDs indicate Telegram stream identity only, never Unit ownership.
+ *
+ * "tasks" (Martin, 2026-12-08) is a Stream like the other two: its messages are
+ * addressed to one Hat (the Operations Unit's Task Manager) by the router, the
+ * way the Workspace stream resolves an addressee -- no Unit is inferred here.
  */
 export function resolveStreamForThread(env: Env, threadId?: number): StreamType {
   if (threadId === undefined) return "dm";
@@ -286,6 +290,9 @@ export function resolveStreamForThread(env: Env, threadId?: number): StreamType 
   }
   if (env.OPERATIONS_TOPIC_ID && threadId === Number(env.OPERATIONS_TOPIC_ID)) {
     return "operations";
+  }
+  if (env.TASKS_TOPIC_ID && threadId === Number(env.TASKS_TOPIC_ID)) {
+    return "tasks";
   }
 
   return "unmapped";

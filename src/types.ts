@@ -35,6 +35,13 @@ export interface Env {
   /** Payments database (Payment Business Object). Read-only for the Runtime until an approval-gated Finance action exists. */
   PAYMENTS_DATA_SOURCE_ID?: string;
   /**
+   * Martin's Tasks database (Operations / Task Management, decided 2026-12-08).
+   * Read and, later, written only by the Operations Unit's Task Manager Hat.
+   * Optional: an environment without it has no Tasks source, and the Task
+   * Manager says so instead of reading anything else.
+   */
+  TASKS_DATA_SOURCE_ID?: string;
+  /**
    * The Research database (Operation Records / Research): results of
    * Martin-started research (/research, /deep_research -- Build Decision,
    * 15 Nov 2026). Written only under the operator_research Access context.
@@ -108,6 +115,9 @@ export interface Env {
 
   /** The Operations stream topic message_thread_id in ENIG HQ Supergroup. */
   OPERATIONS_TOPIC_ID?: string;
+
+  /** The Tasks stream topic message_thread_id in ENIG HQ Supergroup: every message there goes to the Operations Unit's Task Manager Hat (Martin, 2026-12-08). */
+  TASKS_TOPIC_ID?: string;
 
   /**
    * ENIG's morning brief schedule (src/morningBrief.ts). IANA time zone,

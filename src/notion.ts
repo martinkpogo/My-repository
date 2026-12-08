@@ -62,6 +62,7 @@ const SOURCE_LABELS: Record<GovernedSource, string> = {
   activity_log: "the Activity Log",
   call_notes: "Call Notes",
   payments: "Payments",
+  tasks: "Tasks",
 };
 
 /**

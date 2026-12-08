@@ -150,7 +150,9 @@ export type GoogleHandoffSourceType = "google_doc" | "google_sheet";
 // no Handoff route may cite a Payment as evidence (2026-11-09, Payments added
 // read-only). Excluded at the type level so adding it to Access cannot widen
 // what a Handoff may carry.
-export type HandoffSourceType = Exclude<GovernedSource, "payments"> | GoogleHandoffSourceType;
+// Tasks (Martin's own task list, which may name clients) never travels on a
+// Handoff: decided with the Task Management design, 2026-12-08.
+export type HandoffSourceType = Exclude<GovernedSource, "payments" | "tasks"> | GoogleHandoffSourceType;
 
 /**
  * One extracted reference, before any fetch. A Notion reference carries

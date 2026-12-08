@@ -106,6 +106,10 @@ CALL_NOTES_DATA_SOURCE_ID = "a2bf0fa6-7fd5-47ab-b5f2-1fc599f2d164"
 # token-only. Read by ENIG's business snapshot; the Runtime writes nothing
 # here until an approval-gated Finance action exists (Martin, 2026-11-09).
 PAYMENTS_DATA_SOURCE_ID = "703a276e-2183-4f89-9627-9625b099a851"
+# Martin's Tasks database (Operations / Task Management, 2026-12-08). Read by
+# the Task Manager Hat; never a Handoff source. The worker's Notion
+# integration must be added to it (Notion: Tasks -> Connections).
+TASKS_DATA_SOURCE_ID = "430cb004-e583-8142-820a-000bcf23eb55"
 # Research (Operation Records / Research): results of Martin-started research
 # (/research, /deep_research -- Build Decision, 15 Nov 2026). Written only
 # under the operator_research Access context; never a client name.
@@ -126,6 +130,11 @@ WORKSPACE_TOPIC_ID = "604"
 # dashboard when the two-stream architecture shipped; declared here to
 # keep this file in sync with the deployed configuration.
 OPERATIONS_TOPIC_ID = "588"
+# The Tasks stream topic ("Task Manager") in the ENIG HQ Supergroup (Martin,
+# 2026-12-08): every message there goes to the Operations Unit's Task Manager
+# Hat, and its replies stay in that topic. Thread id confirmed from the
+# worker's own logs.
+TASKS_TOPIC_ID = "2456"
 # ENIG's morning brief (src/morningBrief.ts), posted to the Workspace topic
 # from the existing */30 cron above -- no second scheduler. Martin's
 # schedule (2026-11-09): 10:00 Africa/Accra, every day except Sunday. The

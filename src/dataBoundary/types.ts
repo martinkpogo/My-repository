@@ -51,6 +51,14 @@ export type SemanticTaskId =
   // (UNRESOLVED_POLICY_HOLD) per DataBoundaryEvaluator.evaluate -- these
   // are registered (so the type/registry are internally consistent) but
   // not yet runnable in production.
+  // Operations' Stage 1 / Stage 2 classification (Task Management, Martin,
+  // 2026-12-08). Registered so the manifest is internally consistent, but
+  // deliberately UNCLASSIFIED in PRODUCTION_TASK_SENSITIVITY: no sensitivity or
+  // provider decision has been made for them, so any call fails closed
+  // (UNRESOLVED_POLICY_HOLD). Operations has one Hat with one Action today, so
+  // the Tasks stream and Cowork resolve structurally and never call either.
+  | "operations.intake_classification"
+  | "operations.hat_action_decision"
   | "business_development.intake_classification"
   | "business_development.hat_action_decision"
   // qualify_opportunity's real evidence-sufficiency judgment (and its
