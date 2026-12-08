@@ -225,7 +225,12 @@ export const SEMANTIC_TASK_REGISTRY: Readonly<Record<SemanticTaskId, SemanticTas
   "operations.hat_action_decision": {
     id: "operations.hat_action_decision",
     name: "Operations Hat Action Decision",
-    description: "Stage 2: picks which of the resolved Operations Hat's own declared actions a request needs. Unclassified (fails closed) until a sensitivity decision is recorded.",
+    description: "Stage 2: picks which of the resolved Operations Hat's own declared actions a request needs, when the Tasks stream's fixed command words (add / done / move / list) do not already name one. business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08).",
+  },
+  "operations.task_draft": {
+    id: "operations.task_draft",
+    name: "Task Manager Task Draft",
+    description: "Suggests a task name, due date and priority from one message Martin sends in the Tasks topic. Advice only: shown on a draft card and written only on his approval; when blocked, the Task Manager drafts by fixed rules instead. business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08).",
   },
   "business_development.intake_classification": {
     id: "business_development.intake_classification",

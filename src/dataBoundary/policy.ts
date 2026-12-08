@@ -58,6 +58,11 @@ export const PRODUCTION_TASK_SENSITIVITY: Readonly<Partial<Record<SemanticTaskId
   "chat.data_lookup": "business_sensitive",
   "marketing.intake_classification": "business_sensitive",
   "marketing.hat_action_decision": "business_sensitive",
+  // Task Manager (Martin, 2026-12-08): Martin's own task messages. Client
+  // names may appear in them; the Outbound Data Gate still blocks contact
+  // details, and a blocked call falls back to the no-AI path.
+  "operations.hat_action_decision": "business_sensitive",
+  "operations.task_draft": "business_sensitive",
   "research.context_relevance": "business_sensitive",
   "research.protocol_selection": "business_sensitive",
   "research.plan_generation": "business_sensitive",
@@ -588,6 +593,8 @@ export const PRODUCTION_OUTBOUND_POLICY: Readonly<Partial<Record<SemanticTaskId,
   "chat.data_lookup": "TOKEN_SAFE_RUNTIME",
   "marketing.intake_classification": "TOKEN_SAFE_RUNTIME",
   "marketing.hat_action_decision": "TOKEN_SAFE_RUNTIME",
+  "operations.hat_action_decision": "TOKEN_SAFE_RUNTIME",
+  "operations.task_draft": "TOKEN_SAFE_RUNTIME",
   "business_development.intake_classification": "TOKEN_SAFE_RUNTIME",
   "business_development.hat_action_decision": "TOKEN_SAFE_RUNTIME",
   "business_development.opportunity_qualification": "TOKEN_SAFE_RUNTIME",

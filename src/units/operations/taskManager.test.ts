@@ -7,7 +7,6 @@ import { findUnitManifest } from "../registry";
 import { resolveStreamForThread } from "../../sessionRouting";
 import { routeIncomingText } from "../../router";
 import { evaluateAccess, governedSourceForDataSourceId, userLookupContext, AccessDeniedError } from "../../access";
-import { NO_ACTION_SKILLS } from "../../platform/skillRegistry";
 
 /**
  * Stage 1 of Operations / Task Management (docs/task-manager-unit-brief.md):
@@ -116,19 +115,14 @@ test("Task Manager S1: without TASKS_TOPIC_ID, topic 2456 stays unmapped", () =>
 
 // --- the manifest ------------------------------------------------------------
 
-test("Task Manager S1: Operations is registered with one Hat, Task Manager, declaring only the read Action list_open", () => {
+test("Task Manager S1: Operations is registered with one Hat, Task Manager, whose read Action is list_open", () => {
   assert.strictEqual(findUnitManifest("Operations"), operationsManifest);
   assert.deepStrictEqual(Object.keys(operationsManifest.hats), ["Task Manager"]);
   const hat = operationsManifest.hats["Task Manager"];
   assert.deepStrictEqual(
-    hat.actions.map((a: any) => [a.name, a.consequence, a.requiresApproval]),
-    [["list_open", "read", false]],
+    hat.actions.filter((a: any) => a.consequence === "read").map((a: any) => [a.name, a.requiresApproval]),
+    [["list_open", false]],
   );
-});
-
-test("Task Manager S1: the entry handler fails closed -- no write or internal Action exists yet", async () => {
-  const hat = operationsManifest.hats["Task Manager"];
-  await assert.rejects(() => hat.entryHandler(fakeEnv(), {} as any, "list_open", "add a task", NO_ACTION_SKILLS), /declares no write or internal action/);
 });
 
 // --- Access ------------------------------------------------------------------

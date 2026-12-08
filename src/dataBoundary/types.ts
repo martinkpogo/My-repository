@@ -59,6 +59,7 @@ export type SemanticTaskId =
   // the Tasks stream and Cowork resolve structurally and never call either.
   | "operations.intake_classification"
   | "operations.hat_action_decision"
+  | "operations.task_draft"
   | "business_development.intake_classification"
   | "business_development.hat_action_decision"
   // qualify_opportunity's real evidence-sufficiency judgment (and its

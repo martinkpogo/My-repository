@@ -269,6 +269,7 @@ async function actionFailedCowork(
   failure: { reason: ActionFailureReason; detail: string },
   interpretationReason: string | undefined,
   route: ReplyRoute = "workspace",
+  clarifyHint?: string,
 ): Promise<UnitDispatchResult> {
   const reasonText =
     interpretationReason ??
@@ -280,7 +281,7 @@ async function actionFailedCowork(
     decisionRationale: reasonText,
     outcome: "Blocked",
   });
-  await sendRoutedHatMessage(env, route, { ...target, hat: hatName }, `I'm not sure what to do here -- ${reasonText} Can you clarify?`);
+  await sendRoutedHatMessage(env, route, { ...target, hat: hatName }, `I'm not sure what to do here -- ${reasonText} Can you clarify?${clarifyHint ? `\n\n${clarifyHint}` : ""}`);
   return { kind: "handled" };
 }
 
@@ -394,11 +395,20 @@ export async function resolveUnitRequest(
   priorHat?: string,
   /** Where replies go; "workspace" (the default) unless a Stream addressed to one Hat asks for "thread". */
   route: ReplyRoute = "workspace",
+  /**
+   * A Stream addressed to one Hat may already know the Action from fixed
+   * command words (the Tasks stream). It is set as `requested_action`, the
+   * interpretation field Resolution already validates -- never trusted
+   * further than an AI interpretation would be. `clarifyHint` is appended to
+   * the clarifying question when no Action could be resolved.
+   */
+  hints: { requestedAction?: string; clarifyHint?: string } = {},
 ): Promise<UnitDispatchResult> {
   // 1. Organization resolution (Unit/Hat/Responsibility). Stage 1's
   // candidates, when consulted, are validated here -- not authority.
   const interpretation = await interpretHat(env, manifest, text, priorHat);
   let contract = contractForRequest(text, "cowork", manifest, priorHat, interpretation);
+  if (hints.requestedAction !== undefined) contract = withRequestedAction(contract, hints.requestedAction);
   const organization = resolveOrganization(contract, manifest);
   if (organization.kind === "failed") {
     return organizationFailedCowork(env, manifest, target, organization, interpretation, route);
@@ -434,10 +444,11 @@ export async function resolveUnitRequest(
       { reason: "zero_applicable", detail: "no declared Action of this Hat is applicable, even after an intake interpretation" },
       interpretationReason,
       route,
+      hints.clarifyHint,
     );
   }
   if (resolution.kind === "failed") {
-    return actionFailedCowork(env, manifest, org.hat, target, resolution, interpretationReason, route);
+    return actionFailedCowork(env, manifest, org.hat, target, resolution, interpretationReason, route, hints.clarifyHint);
   }
 
   return dispatchResolvedAction(env, hat, org.hat, target, resolution.execution, text, "cowork", route);
