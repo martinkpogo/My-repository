@@ -247,6 +247,11 @@ export const SEMANTIC_TASK_REGISTRY: Readonly<Record<SemanticTaskId, SemanticTas
     name: "Task Manager Weekly Coaching Note",
     description: "Suggests one change for next week from the counts of what Martin finished by category, how many tasks are overdue and how many are open (no task names). Advice only, shown in the Sunday review; when blocked, a fixed rule gives the suggestion. business_sensitive / TOKEN_SAFE_RUNTIME, as Martin's other task messages (2026-12-10).",
   },
+  "operations.task_route": {
+    id: "operations.task_route",
+    name: "Task Manager Hand-off Routing",
+    description: "Suggests up to three Hats that could pick up one task Martin wants to hand over, from the list of Hats Workspace can start (names and one-line responsibilities). The task text is the text that would be handed off, already checked for contact details and company names. Advice only: Martin picks, and nothing starts until he approves. When blocked, a keyword table suggests instead. business_sensitive / TOKEN_SAFE_RUNTIME, as Martin's other task messages (2026-12-10).",
+  },
   "operations.task_draft": {
     id: "operations.task_draft",
     name: "Task Manager Task Draft",

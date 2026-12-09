@@ -4,6 +4,8 @@ import type { Env, WorkState } from "../../types";
 import { handleHandOffRequest, handleHandOffTextReply, handleTaskCardTap, handOffBlockReason, parseHandOff, setHandOffDispatchForTest } from "./taskWrites";
 import { taskCommandFor } from "./operationsManifest";
 import { LIST_NUMBERS_KEY } from "./taskManager";
+import { destinationsFrom, type Destination } from "./handOffRoute";
+import { findUnitManifest } from "../registry";
 import { TASK_MANAGER_DEFINITION_PAGE_ID } from "./taskManagerNames";
 
 /** Task Manager: hand a task to another Hat in Workspace (Martin, 2026-12-10). */
@@ -86,6 +88,7 @@ function setup(t: any, row = { id: "p-1", name: "Draft the portfolio case study 
   return { env, log, work, row };
 }
 
+const destinations = (): Destination[] => destinationsFrom(Object.fromEntries(["Marketing", "Business Development", "Sales", "Strategy", "Finance"].map((u) => [u, findUnitManifest(u as never)])));
 const labels = (m: any) => (m.reply_markup?.inline_keyboard ?? []).flat().map((b: any) => b.text);
 const tap = (env: Env, work: WorkState, value: string) => handleTaskCardTap(env, work, false, value, NOW);
 
@@ -106,17 +109,42 @@ test("Task Manager hand-off: the card shows the exact text; ▶ starts it in the
   assert.match(log.sends.at(-1).text, /already been dealt with/);
 });
 
-test("Task Manager hand-off: with no Unit named it asks, then shows the card; ❌ starts nothing", async (t) => {
+test("Task Manager hand-off: with no Unit named it suggests Hats from the task, you pick one, then approve the text", async (t) => {
   const { env, log, work } = setup(t);
   let state = await handleHandOffRequest(env, work, "hand 1", NOW);
-  assert.match(log.sends.at(-1).text, /Hand to whom\?/);
-  assert.deepStrictEqual(labels(log.sends.at(-1)), ["Marketing", "Business Development", "Strategy", "Finance", "❌ Cancel"]);
-  state = await tap(env, state, "ho_u_1");
-  assert.match(log.sends.at(-1).text, /Hand to Business Development\?/);
+  const suggestion = log.sends.at(-1);
+  assert.match(suggestion.text, /Who should pick this up\?[\s\S]*Suggested:\n1\. Marketing — Content Strategist: content themes, briefs and pieces/);
+  assert.deepStrictEqual(labels(suggestion), ["Content Strategist", "Other…", "❌ Cancel"]);
+  assert.strictEqual(log.dispatched.length, 0);
+  const i = destinations().findIndex((d) => d.hat === "Content Strategist");
+  state = await tap(env, state, `ho_d_${i}`);
+  assert.match(log.sends.at(-1).text, /▶ \*Hand to Marketing — Content Strategist\?\*/);
+  state = await tap(env, state, "ho_go");
+  assert.deepStrictEqual(log.dispatched[0]!.decision, { mode: "cowork", unit: "Marketing", hat: "Content Strategist" });
+});
+
+test("Task Manager hand-off: 'Other…' lists every Hat Workspace can start; ❌ starts nothing", async (t) => {
+  const { env, log, work } = setup(t);
+  let state = await handleHandOffRequest(env, work, "hand 1", NOW);
+  state = await tap(env, state, "ho_more");
+  const list = labels(log.sends.at(-1));
+  assert.ok(list.includes("Business Development — Partnerships Manager") && list.includes("Strategy — Strategy Analyst") && list.includes("Finance — Payments Clerk") && list.includes("Sales — Lead Generation Specialist"));
+  assert.ok(!list.some((l: string) => /Sales Executive|Task Manager/.test(l)), "paused or Operations Hats are not offered");
   await tap(env, state, "ho_no");
   assert.strictEqual(log.dispatched.length, 0);
   assert.strictEqual(log.patches.length, 0);
   assert.match(log.sends.at(-1).text, /Cancelled\. Nothing was started\./);
+});
+
+test("Task Manager hand-off: an outbound task is suggested to the Lead Generation Specialist, and a Hat can be named directly", async (t) => {
+  const { env, log, work } = setup(t, { id: "p-1", name: "Find new leads for outbound outreach", status: "Not started", due: undefined, notes: "" });
+  await handleHandOffRequest(env, { ...work }, "hand 1", NOW);
+  assert.match(log.sends.at(-1).text, /1\. Sales — Lead Generation Specialist: finding and preparing leads/);
+  const named = setup(t);
+  const state = await handleHandOffRequest(named.env, named.work, "hand 1 to Partnerships Manager", NOW);
+  assert.match(named.log.sends.at(-1).text, /Hand to Business Development — Partnerships Manager\?/);
+  await tap(named.env, state, "ho_go");
+  assert.deepStrictEqual(named.log.dispatched[0]!.decision, { mode: "cowork", unit: "Business Development", hat: "Partnerships Manager" });
 });
 
 test("Task Manager hand-off: text with a company name has no ▶ until it is edited", async (t) => {

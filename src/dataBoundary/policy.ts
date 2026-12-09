@@ -71,6 +71,8 @@ export const PRODUCTION_TASK_SENSITIVITY: Readonly<Partial<Record<SemanticTaskId
   "operations.task_plan": "business_sensitive",
   // Weekly coaching note (2026-12-10): counts only, no task names.
   "operations.task_coach": "business_sensitive",
+  // Hand-off routing (2026-12-10): the already-checked text of one task.
+  "operations.task_route": "business_sensitive",
   "research.context_relevance": "business_sensitive",
   "research.protocol_selection": "business_sensitive",
   "research.plan_generation": "business_sensitive",
@@ -607,6 +609,7 @@ export const PRODUCTION_OUTBOUND_POLICY: Readonly<Partial<Record<SemanticTaskId,
   "operations.task_prioritise": "TOKEN_SAFE_RUNTIME",
   "operations.task_plan": "TOKEN_SAFE_RUNTIME",
   "operations.task_coach": "TOKEN_SAFE_RUNTIME",
+  "operations.task_route": "TOKEN_SAFE_RUNTIME",
   "business_development.intake_classification": "TOKEN_SAFE_RUNTIME",
   "business_development.hat_action_decision": "TOKEN_SAFE_RUNTIME",
   "business_development.opportunity_qualification": "TOKEN_SAFE_RUNTIME",
