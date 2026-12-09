@@ -58,7 +58,7 @@ function fakeEnv(overrides: Partial<Env> = {}): Env {
 const liveStatusCalls: Array<{ method: string; body: any }> = [];
 
 /** Fakes Notion (empty data sources; any page read fails) and records every Telegram send. */
-function mockFetch(t: any): Array<{ chat_id: number; message_thread_id?: number; text: string }> {
+function mockFetch(t: any, tasks?: { ds: string; rows: any[] | "fail" }): Array<{ chat_id: number; message_thread_id?: number; text: string }> {
   const sent: Array<{ chat_id: number; message_thread_id?: number; text: string }> = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string, init?: any) => {
@@ -73,6 +73,9 @@ function mockFetch(t: any): Array<{ chat_id: number; message_thread_id?: number;
       }
       sent.push(body);
       return new Response(JSON.stringify({ ok: true, result: { message_id: sent.length } }), { status: 200 });
+    }
+    if (tasks && u.includes(`/data_sources/${tasks.ds}/query`)) {
+      return tasks.rows === "fail" ? new Response("{}", { status: 500 }) : new Response(JSON.stringify({ results: tasks.rows }), { status: 200 });
     }
     if (/\/data_sources\/[^/]+\/query/.test(u)) return new Response(JSON.stringify({ results: [] }), { status: 200 });
     return new Response(JSON.stringify({ message: "not found" }), { status: 404 });
@@ -176,4 +179,38 @@ test("format: every line of the brief is separated by one blank line, words unch
     "Waiting on you\n\n- Strategy Analyst — ENT-25 · MAT-26\n\n- Sales Executive — ENT-25 · MAT-26\n\nNot moving\n\n- HO-93 · Sales → Strategy · Held\n\nNext steps\n\n1. Review MAT-26.",
   );
   assert.strictEqual(spaceBriefLines("Nothing needs you today."), "Nothing needs you today.");
+});
+
+// --- Martin's task section (2026-12-09) ----------------------------------------
+
+const taskRow = (name: string, due?: string, priority?: string) => ({
+  id: `t-${name}`,
+  properties: {
+    "Task name": { title: [{ plain_text: name }] },
+    Status: { status: { name: "Not started" } },
+    Due: { date: due ? { start: due } : null },
+    Priority: { select: priority ? { name: priority } : null },
+  },
+});
+
+test("tasks: the brief ends with overdue, due today and the top 3 from the Tasks database", async (t) => {
+  const sent = mockFetch(t, {
+    ds: "tasks-ds",
+    rows: [taskRow("Send invoice", "2026-11-06", "High"), taskRow("Call printer", "2026-11-09"), taskRow("Plan January", undefined, "Low"), taskRow("Edit reel", "2026-11-12", "Medium")],
+  });
+  await maybeSendMorningBrief(fakeEnv({ TASKS_DATA_SOURCE_ID: "tasks-ds" }), new Date("2026-11-09T10:05:00Z"));
+  assert.strictEqual(sent.length, 1, "one message: the brief with its task section");
+  assert.match(sent[0].text, /^☀️ Morning brief — 2026-11-09\n\nWaiting on you: nothing\./);
+  assert.match(
+    sent[0].text,
+    /\n\n📋 \*Tasks\* \(4 open\)\nOverdue \(1\): Send invoice\nDue today \(1\): Call printer\nTop 3:\n1\. Send invoice — overdue since Fri 6 Nov, High priority\n2\. Call printer — due today\n3\. Edit reel — due Thu 12 Nov, Medium priority$/,
+  );
+});
+
+test("tasks: an unreadable Tasks database leaves the section out; the brief still goes", async (t) => {
+  const sent = mockFetch(t, { ds: "tasks-ds", rows: "fail" });
+  await maybeSendMorningBrief(fakeEnv({ TASKS_DATA_SOURCE_ID: "tasks-ds" }), new Date("2026-11-09T10:05:00Z"));
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!sent[0].text.includes("📋"));
+  assert.match(sent[0].text, /^☀️ Morning brief — 2026-11-09/);
 });

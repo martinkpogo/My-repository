@@ -232,6 +232,11 @@ export const SEMANTIC_TASK_REGISTRY: Readonly<Record<SemanticTaskId, SemanticTas
     name: "Task Manager Task Import",
     description: "Picks out the tasks (name and date) in one Google Sheet or Doc Martin links to in the Tasks topic, for the period he names. Advice only: each task goes through his guided questions and is written only on his approval; when blocked, the Task Manager reads the file by fixed rules instead. business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08).",
   },
+  "operations.task_prioritise": {
+    id: "operations.task_prioritise",
+    name: "Task Manager Prioritise",
+    description: "Orders Martin's open tasks (name, due date, priority, status) with a short reason each, when he asks what to do first in the Tasks topic. Read-only advice; when blocked, the Task Manager orders them by fixed rules instead. business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-09).",
+  },
   "operations.task_draft": {
     id: "operations.task_draft",
     name: "Task Manager Task Draft",

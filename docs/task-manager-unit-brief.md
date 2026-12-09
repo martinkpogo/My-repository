@@ -89,7 +89,7 @@ Actions `task_manager.draft_task` (AI extracts name/due/priority from Martin's m
 
 **Stage 3a — Gmail (blocked by B2).** Not to be started until Martin records a provider decision.
 
-**Stage 4 — Prioritise + morning brief.**
+**Stage 4 — Prioritise + morning brief.** *Built (Martin, 2026-12-09):* `prioritise` is AI (`operations.task_prioritise`) + fixed-rule fallback, read-only, named by "what should I do first?" / "prioritise" / "what's next"; the brief's task section is inside the existing morning brief, by fixed rules only (no AI), omitted if Tasks is unreadable. A Google "done" check was asked for and deferred (Martin: not sure yet what shows a post is done).
 Action `task_manager.prioritise` (AI suggests an order with reasons; read-only). Morning brief gains a "Tasks" section: overdue, due today, top 3.
 *Accept:* brief still posts once per local day at the same time; the task section is omitted, not erroring, if the Tasks database is unreadable (fail-closed with an Operations notice).
 

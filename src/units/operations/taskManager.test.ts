@@ -115,13 +115,13 @@ test("Task Manager S1: without TASKS_TOPIC_ID, topic 2456 stays unmapped", () =>
 
 // --- the manifest ------------------------------------------------------------
 
-test("Task Manager S1: Operations is registered with one Hat, Task Manager, whose read Action is list_open", () => {
+test("Task Manager S1: Operations is registered with one Hat, Task Manager, whose read Actions are list_open and prioritise", () => {
   assert.strictEqual(findUnitManifest("Operations"), operationsManifest);
   assert.deepStrictEqual(Object.keys(operationsManifest.hats), ["Task Manager"]);
   const hat = operationsManifest.hats["Task Manager"];
   assert.deepStrictEqual(
     hat.actions.filter((a: any) => a.consequence === "read").map((a: any) => [a.name, a.requiresApproval]),
-    [["list_open", false]],
+    [["list_open", false], ["prioritise", false]],
   );
 });
 

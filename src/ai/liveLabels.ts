@@ -50,6 +50,7 @@ export const AI_TASK_LIVE_LABELS: Partial<Record<SemanticTaskId, string>> = {
   "operations.hat_action_decision": "Working out what the Operations Hat should do",
   "operations.task_draft": "Drafting the task",
   "operations.task_import": "Finding the tasks in the file",
+  "operations.task_prioritise": "Putting your tasks in order",
   "business_development.intake_classification": "Working out which Business Development Hat fits",
   "business_development.hat_action_decision": "Writing the draft, or deciding to pass it on or ask you",
   "business_development.opportunity_qualification": "Checking the evidence for the opportunity",

@@ -2,6 +2,7 @@ import type { Env } from "./types";
 import { runEnigTurn } from "./chat";
 import { sendMessage, sendOperationsMessage } from "./telegram";
 import { kvGet, kvPut } from "./kvStore";
+import { morningTaskSection } from "./units/operations/taskManager";
 
 /**
  * ENIG's morning brief (the `morning_brief` situation on the canonical
@@ -116,5 +117,13 @@ export async function maybeSendMorningBrief(env: Env, now: Date = new Date()): P
     );
     return;
   }
-  await sendMessage(env, chatId, `☀️ Morning brief — ${dueDate}\n\n${spaceBriefLines(brief)}`, undefined, threadId);
+  // Martin's task section (2026-12-09): overdue, due today, top 3, by fixed rules.
+  // Left out, never blocking the brief, when Tasks can't be read.
+  let tasks: string | undefined;
+  try {
+    tasks = await morningTaskSection(env, now);
+  } catch (err) {
+    console.error("morningBrief: task section failed -- sending the brief without it", err);
+  }
+  await sendMessage(env, chatId, `☀️ Morning brief — ${dueDate}\n\n${spaceBriefLines(brief)}${tasks ? `\n\n${tasks}` : ""}`, undefined, threadId);
 }
