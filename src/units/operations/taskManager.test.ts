@@ -154,8 +154,8 @@ test("Task Manager S1: open tasks are grouped Overdue / Due today / Next 7 days 
     { name: "Shelved", status: "Archived" },
   ];
   const text = formatOpenTasks(tasks, "2026-12-08");
-  assert.match(text, /^6 open tasks/);
-  const order = ["*Overdue* (1)", "Late", "*Due today* (1)", "Today", "*Next 7 days* (2)", "Week high", "Week low", "*Later* (1)", "Later thing", "*No due date* (1)", "Someday"];
+  assert.match(text, /^📋 6 open tasks\n\n/);
+  const order = ["🔴 Overdue", "1. Late", "🔴 Due today", "2. Today", "🟡 Next 7 days", "3. Week high", "4. Week low", "⚪ Later", "5. Later thing", "⚪ No due date", "6. Someday"];
   let at = -1;
   for (const piece of order) {
     const next = text.indexOf(piece, at + 1);
@@ -163,7 +163,37 @@ test("Task Manager S1: open tasks are grouped Overdue / Due today / Next 7 days 
     at = next;
   }
   assert.doesNotMatch(text, /Finished|Shelved/);
-  assert.match(text, /Week high · due Thu 10 Dec · High · in progress/);
+  assert.match(text, /🟡 Next 7 days\n\n3\. Week high\n   Thu 10 Dec · High · in progress\n\n4\. Week low\n   Thu 10 Dec · Low\n\n⚪ Later/);
+  assert.match(text, /🔴 Due today\n\n2\. Today\n\n🟡/, "no line under a task with nothing more to say");
+});
+
+test("Task Manager S1: Martin's live list, in his layout (2026-12-09)", () => {
+  const tasks: OpenTask[] = [
+    { name: "META: Introducing Yedent Foods social impact mission: caring for the less privileged", status: "Not started", due: "2026-12-09", priority: "High" },
+    { name: "META: Morning school rush routine with ReadyTOM", status: "Not started", due: "2026-12-11", priority: "High" },
+    { name: "Weekend family breakfast vibe", status: "Not started", due: "2026-12-21", priority: "High" },
+  ];
+  assert.strictEqual(
+    formatOpenTasks(tasks, "2026-12-09"),
+    [
+      "📋 3 open tasks",
+      "",
+      "🔴 Due today",
+      "",
+      "1. META · Introducing Yedent Foods social impact mission",
+      "   High",
+      "",
+      "🟡 Next 7 days",
+      "",
+      "2. META · Morning school rush routine with ReadyTOM",
+      "   Fri 11 Dec · High",
+      "",
+      "⚪ Later",
+      "",
+      "3. Weekend family breakfast vibe",
+      "   Mon 21 Dec · High",
+    ].join("\n"),
+  );
 });
 
 test("Task Manager S1: an empty list says so plainly", () => {
@@ -212,7 +242,7 @@ test("Task Manager S1: list_open queries only the Tasks data source, excluding D
     ],
   });
   assert.strictEqual(log.notionBodies[0].page_size, 100);
-  assert.match(reply, /\*Due today\* \(1\)\n• Pay rent · High/);
+  assert.match(reply, /🔴 Due today\n\n1\. Pay rent\n   High/);
 });
 
 test("Task Manager S1: list_open explains how to share the database when Notion can't see it", async (t) => {
