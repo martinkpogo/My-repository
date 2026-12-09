@@ -4,7 +4,7 @@ import type { HatManifest, UnitManifest } from "../unitManifest";
 import * as taskManager from "./taskManager";
 import * as taskWrites from "./taskWrites";
 import * as taskImport from "./taskImport";
-import { OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import { OFFER_DONE_TASKS, OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { TaskDraft } from "./operationsState";
 
 /**
@@ -159,6 +159,14 @@ export const operationsManifest: UnitManifest = {
     [OFFER_WEEKLY_TASKS]: {
       run: async (env, state, input: { items: TaskDraft[]; intro: string }) => ({
         state: await taskWrites.offerWeeklyTasks(env, state, input.items, input.intro),
+        result: true,
+      }),
+      failed: false,
+    },
+    /** The evening Drive check's offer to mark tasks done (doneCheck.ts), run on the Work created for it. */
+    [OFFER_DONE_TASKS]: {
+      run: async (env, state, input: { items: Parameters<typeof taskWrites.offerDoneTasks>[2]; message: string }) => ({
+        state: await taskWrites.offerDoneTasks(env, state, input.items, input.message),
         result: true,
       }),
       failed: false,

@@ -13,3 +13,6 @@ export const TASK_MANAGER_DEFINITION_PAGE_ID = "430cb004-e583-8175-8b22-d4d24722
 
 /** The Operations operation that offers the Sunday list of next week's calendar posts. */
 export const OFFER_WEEKLY_TASKS = "offerWeeklyTasks";
+
+/** The Operations operation that offers tasks whose finished work was found in Drive. */
+export const OFFER_DONE_TASKS = "offerDoneTasks";

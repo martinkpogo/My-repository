@@ -45,6 +45,7 @@ import { continueExistingWork, resumeNotice } from "./workContinuation";
 import { CRON_STAMP_MIN_INTERVAL_MS, kvDelete, kvGet, kvList, kvPut, kvPutHeartbeat, maybeSweepKvFallback, kvFallbackStatus, sweepKvFallback } from "./kvStore";
 import { maybeSendMorningBrief } from "./morningBrief";
 import { maybeRunWeeklyCalendarCheck } from "./units/operations/weeklyCalendars";
+import { maybeRunDoneCheck } from "./units/operations/doneCheck";
 import { consumeEnigSuggestion, ENIG_SUGGEST_CALLBACK } from "./enigSuggestion";
 import { consumeRecordsOffer, ENIG_RECORDS_CALLBACK } from "./enigRecords";
 import { enigChatReply } from "./chat";
@@ -550,6 +551,10 @@ export default {
     // week, self-throttled (src/units/operations/weeklyCalendars.ts). It only
     // offers a list; nothing is written without Martin's approval.
     await maybeRunWeeklyCalendarCheck(env).catch((err) => console.error("scheduled: weekly calendar check failed", err));
+    // The Task Manager's evening Drive check (Martin, 2026-12-09): once a day
+    // from 19:00, self-throttled (src/units/operations/doneCheck.ts). Offers
+    // tasks to mark done; nothing changes without Martin's approval.
+    await maybeRunDoneCheck(env).catch((err) => console.error("scheduled: done check failed", err));
     try {
       await discoverPendingHandoffsAllUnits(env);
       await checkStaleHandoffs(env);

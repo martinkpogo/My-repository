@@ -42,6 +42,8 @@ export interface WeeklyCalendar {
   link: string;
   category?: string;
   priority?: string;
+  /** Drive folder holding one subfolder per post date with the finished files (the done check). */
+  doneFolder?: string;
 }
 
 /** One Weekly calendars row. Pure. */
@@ -54,6 +56,7 @@ export function toWeeklyCalendar(page: NotionPage): WeeklyCalendar | undefined {
     link: link.trim(),
     category: props["Category"]?.select?.name || undefined,
     priority: props["Priority"]?.select?.name || undefined,
+    ...(typeof props["Done folder"]?.url === "string" && props["Done folder"].url.trim() ? { doneFolder: props["Done folder"].url.trim() } : {}),
   };
 }
 
