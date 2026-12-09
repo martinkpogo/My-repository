@@ -152,7 +152,7 @@ export type GoogleHandoffSourceType = "google_doc" | "google_sheet";
 // what a Handoff may carry.
 // Tasks (Martin's own task list, which may name clients) never travels on a
 // Handoff: decided with the Task Management design, 2026-12-08.
-export type HandoffSourceType = Exclude<GovernedSource, "payments" | "tasks" | "task_calendars"> | GoogleHandoffSourceType;
+export type HandoffSourceType = Exclude<GovernedSource, "payments" | "tasks" | "task_calendars" | "recurring_tasks"> | GoogleHandoffSourceType;
 
 /**
  * One extracted reference, before any fetch. A Notion reference carries

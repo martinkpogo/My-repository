@@ -43,6 +43,8 @@ export interface Env {
   TASKS_DATA_SOURCE_ID?: string;
   /** Martin's Weekly calendars list: calendars the Task Manager reads every Sunday evening. */
   TASK_CALENDARS_DATA_SOURCE_ID?: string;
+  /** Martin's Recurring tasks list: repeating tasks the Task Manager offers the evening before each is due. */
+  RECURRING_TASKS_DATA_SOURCE_ID?: string;
   /**
    * The Research database (Operation Records / Research): results of
    * Martin-started research (/research, /deep_research -- Build Decision,
