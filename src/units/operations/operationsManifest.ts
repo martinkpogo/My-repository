@@ -4,6 +4,7 @@ import type { HatManifest, UnitManifest } from "../unitManifest";
 import * as taskManager from "./taskManager";
 import * as taskWrites from "./taskWrites";
 import * as taskImport from "./taskImport";
+import * as delivery from "./delivery";
 import { OFFER_DONE_TASKS, OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { TaskDraft } from "./operationsState";
 
@@ -29,7 +30,7 @@ import type { TaskDraft } from "./operationsState";
  * business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08); the intake
  * classification task is never called and stays unclassified (fail closed).
  */
-type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks" | "prioritise";
+type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks" | "prioritise" | "delivery";
 
 /**
  * Each Action applies when the request names it (`requested_action`). In the
@@ -61,6 +62,15 @@ const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
     applicability: named("prioritise"),
     description:
       "Suggest what Martin should do first: his open tasks in order, each with a short reason (overdue, due soon, priority). Read-only: changes nothing.",
+  },
+  {
+    name: "delivery",
+    responsibility: "task_management",
+    consequence: "read",
+    requiresApproval: false,
+    applicability: named("delivery"),
+    description:
+      "Count what Martin delivered in a month (this month, or \"last month\"): tasks marked Done, per category, split into statics, videos and other work, ready for an invoice. Read-only.",
   },
   {
     name: "add_task",
@@ -97,6 +107,7 @@ export function taskCommandFor(text: string): TaskManagerAction | undefined {
   // A Google Sheet or Doc link means "tasks from this file", whatever words come with it.
   if (/https?:\/\/docs\.google\.com\/(?:spreadsheets|document)\/d\//i.test(t)) return "import_tasks";
   if (/^(?:prioriti[sz]e|priorities|what should i (?:do|work on)|what(?:'?s| is) (?:next|first)|what first|focus|plan my day)\b/i.test(t)) return "prioritise";
+  if (/^(?:delivered|deliveries|delivery(?:\s+count)?|invoice(?:\s+summary)?|monthly\s+(?:count|summary)|what\s+(?:did|have)\s+i\s+(?:deliver|done|complete|finish))/i.test(t)) return "delivery";
   if (/^(?:list|show|open tasks|tasks|what'?s open|what is open)\b/i.test(t)) return "list_open";
   if (/^(?:add|new|todo|to-do|task)\b/i.test(t)) return "add_task";
   if (/^(?:done|mark|move|update|change|set|complete|finish(?:ed)?)\b/i.test(t)) return "update_task";
@@ -105,15 +116,17 @@ export function taskCommandFor(text: string): TaskManagerAction | undefined {
 
 /** Shown when no command word matched and the AI could not say which Action a message needs. */
 export const TASK_COMMAND_HINT =
-  'Start your message with one of: "add …" (new task), "done …" / "move … to Friday" (change a task), "list" (open tasks) or "what should I do first?". Or send a Google Sheet or Doc link to add tasks from it.';
+  'Start your message with one of: "add …" (new task), "done 2" / "move … to Friday" (change a task), "list" (open tasks), "what should I do first?" or "delivered" (this month\'s count). Or send a Google Sheet or Doc link to add tasks from it.';
 
-async function taskManagerReadHandler(env: Env, actionName: TaskManagerAction, _text: string): Promise<string> {
+async function taskManagerReadHandler(env: Env, actionName: TaskManagerAction, text: string): Promise<string> {
   switch (actionName) {
     case "list_open":
       // Resolved at call time: taskManager.ts may still be loading when this module is evaluated.
       return taskManager.listOpenTasks(env);
     case "prioritise":
       return taskManager.prioritiseTasks(env);
+    case "delivery":
+      return delivery.deliverySummary(env, text);
     default:
       throw new Error(`${String(actionName)}: not a read action declared by the Task Manager Hat.`);
   }

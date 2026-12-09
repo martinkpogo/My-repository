@@ -47,6 +47,7 @@ import { maybeSendMorningBrief } from "./morningBrief";
 import { maybeRunWeeklyCalendarCheck } from "./units/operations/weeklyCalendars";
 import { maybeRunDoneCheck } from "./units/operations/doneCheck";
 import { maybeOfferRecurring } from "./units/operations/recurring";
+import { maybeSendMonthlyDelivery } from "./units/operations/delivery";
 import { maybeSendFridayNudge, maybeSendWeeklyReview } from "./units/operations/reminders";
 import { consumeEnigSuggestion, ENIG_SUGGEST_CALLBACK } from "./enigSuggestion";
 import { consumeRecordsOffer, ENIG_RECORDS_CALLBACK } from "./enigRecords";
@@ -564,6 +565,8 @@ export default {
     // Recurring tasks (Martin, 2026-12-09): from 19:00, tomorrow's repeating
     // tasks are offered for approval (src/units/operations/recurring.ts).
     await maybeOfferRecurring(env).catch((err) => console.error("scheduled: recurring tasks failed", err));
+    // The monthly delivery count (Martin, 2026-12-09): the 1st from 09:00, for last month.
+    await maybeSendMonthlyDelivery(env).catch((err) => console.error("scheduled: monthly delivery failed", err));
     try {
       await discoverPendingHandoffsAllUnits(env);
       await checkStaleHandoffs(env);
