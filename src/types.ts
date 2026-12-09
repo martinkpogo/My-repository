@@ -541,7 +541,9 @@ export interface WorkState {
     /** Task Manager: Martin tapped ✏️ on a task draft and is sending the corrected wording. */
     | "task_edit"
     /** Task Manager: the guided add is waiting for Martin's answer to one question (name, due date, priority, category or comments). */
-    | "task_field";
+    | "task_field"
+    /** Task Manager: Martin is editing the text of a hand-off card. */
+    | "handoff_text";
   createdAt: string;
   updatedAt: string;
 

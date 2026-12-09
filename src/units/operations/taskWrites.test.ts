@@ -145,7 +145,7 @@ test("Task Manager S2: the Hat declares list_open (read) and approval-gated writ
   const hat = operationsManifest.hats["Task Manager"];
   assert.deepStrictEqual(
     hat.actions.map((a: any) => [a.name, a.consequence, a.requiresApproval]),
-    [["list_open", "read", false], ["prioritise", "read", false], ["delivery", "read", false], ["add_task", "write", true], ["update_task", "write", true], ["import_tasks", "write", true]],
+    [["list_open", "read", false], ["prioritise", "read", false], ["delivery", "read", false], ["plan_goal", "write", true], ["hand_off", "write", true], ["add_task", "write", true], ["update_task", "write", true], ["import_tasks", "write", true]],
   );
   for (const a of hat.actions) {
     assert.deepStrictEqual(a.applicability.conditions, [{ source: "work", field: "requested_action", operator: "equals", value: a.name }]);

@@ -5,7 +5,8 @@ import * as taskManager from "./taskManager";
 import * as taskWrites from "./taskWrites";
 import * as taskImport from "./taskImport";
 import * as delivery from "./delivery";
-import { OFFER_DONE_TASKS, OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import * as goalPlan from "./goalPlan";
+import { OFFER_DONE_TASKS, OFFER_NUDGES, OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { TaskDraft } from "./operationsState";
 
 /**
@@ -30,7 +31,7 @@ import type { TaskDraft } from "./operationsState";
  * business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08); the intake
  * classification task is never called and stays unclassified (fail closed).
  */
-type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks" | "prioritise" | "delivery";
+type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks" | "prioritise" | "delivery" | "plan_goal" | "hand_off";
 
 /**
  * Each Action applies when the request names it (`requested_action`). In the
@@ -73,6 +74,24 @@ const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
       "Count what Martin delivered in a month (this month, or \"last month\"): tasks marked Done, per category, split into statics, videos and other work, ready for an invoice. Read-only.",
   },
   {
+    name: "plan_goal",
+    responsibility: "task_management",
+    consequence: "write",
+    requiresApproval: true,
+    applicability: named("plan_goal"),
+    description:
+      "Break a goal Martin sends (e.g. \"plan: outbound campaign for restaurants by 18 Dec\") into ordered steps with due dates up to the deadline, filed under ENIG, shown on one list and saved only when Martin approves it.",
+  },
+  {
+    name: "hand_off",
+    responsibility: "task_management",
+    consequence: "write",
+    requiresApproval: true,
+    applicability: named("hand_off"),
+    description:
+      "Hand one of Martin's listed tasks (by its number) to another Unit or Hat: shows the exact text and where it goes, and only on Martin's approval starts that work in Workspace as if he had typed it there, then marks the task In progress. Text containing contact details or company names is refused.",
+  },
+  {
     name: "add_task",
     responsibility: "task_management",
     consequence: "write",
@@ -108,6 +127,8 @@ export function taskCommandFor(text: string): TaskManagerAction | undefined {
   if (/https?:\/\/docs\.google\.com\/(?:spreadsheets|document)\/d\//i.test(t)) return "import_tasks";
   if (/^(?:prioriti[sz]e|priorities|what should i (?:do|work on)|what(?:'?s| is) (?:next|first)|what first|focus|plan my day)\b/i.test(t)) return "prioritise";
   if (/^(?:delivered|deliveries|delivery(?:\s+count)?|invoice(?:\s+summary)?|monthly\s+(?:count|summary)|what\s+(?:did|have)\s+i\s+(?:deliver|done|complete|finish))/i.test(t)) return "delivery";
+  if (/^plan\b/i.test(t)) return "plan_goal";
+  if (/^hand(?:\s*off)?\b/i.test(t)) return "hand_off";
   if (/^(?:list|show|open tasks|tasks|what'?s open|what is open)\b/i.test(t)) return "list_open";
   if (/^(?:add|new|todo|to-do|task)\b/i.test(t)) return "add_task";
   if (/^(?:done|mark|move|update|change|set|complete|finish(?:ed)?)\b/i.test(t)) return "update_task";
@@ -140,6 +161,10 @@ async function taskManagerEntryHandler(env: Env, state: WorkState, actionName: T
       return taskWrites.handleUpdateTaskRequest(env, state, text);
     case "import_tasks":
       return taskImport.handleImportTasksRequest(env, state, text);
+    case "plan_goal":
+      return goalPlan.handlePlanGoalRequest(env, state, text);
+    case "hand_off":
+      return taskWrites.handleHandOffRequest(env, state, text);
     default:
       throw new Error(`${actionName}: not a write action declared by the Task Manager Hat.`);
   }
@@ -157,9 +182,14 @@ const taskManagerHat: HatManifest<TaskManagerAction> = {
   awaitingHandlers: {
     task_edit: (env, state, text) => taskWrites.handleTaskEditReply(env, state, text),
     task_field: (env, state, text) => taskWrites.handleTaskFieldReply(env, state, text),
+    handoff_text: (env, state, text) => taskWrites.handleHandOffTextReply(env, state, text),
   },
   // Resolved at call time, like the handlers above.
-  callbackHandlers: { [TASK_CALLBACK_PREFIX]: (env, state, approved, value) => taskWrites.handleTaskCardTap(env, state, approved, value) },
+  callbackHandlers: {
+    [TASK_CALLBACK_PREFIX]: (env, state, approved, value) =>
+      // The "Plan outbound for next week" button of the Friday wrap-up starts the goal planner on this Work.
+      value === "gap_plan" ? goalPlan.handlePlanGoalRequest(env, state, "plan: outbound outreach for next week") : taskWrites.handleTaskCardTap(env, state, approved, value),
+  },
 };
 
 export const operationsManifest: UnitManifest = {
@@ -172,6 +202,14 @@ export const operationsManifest: UnitManifest = {
     [OFFER_WEEKLY_TASKS]: {
       run: async (env, state, input: { items: TaskDraft[]; intro: string; existing?: { name: string }[] }) => ({
         state: await taskWrites.offerWeeklyTasks(env, state, input.items, input.intro, input.existing),
+        result: true,
+      }),
+      failed: false,
+    },
+    /** The morning plan's and evening wrap-up's message with one-tap buttons (coach.ts), run on the Work created for it. */
+    [OFFER_NUDGES]: {
+      run: async (env, state, input: { text: string; items: Parameters<typeof taskWrites.offerNudges>[3]; gap?: boolean }) => ({
+        state: await taskWrites.offerNudges(env, state, input.text, input.items, input.gap),
         result: true,
       }),
       failed: false,

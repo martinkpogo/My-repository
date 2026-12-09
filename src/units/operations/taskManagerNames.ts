@@ -16,3 +16,6 @@ export const OFFER_WEEKLY_TASKS = "offerWeeklyTasks";
 
 /** The Operations operation that offers tasks whose finished work was found in Drive. */
 export const OFFER_DONE_TASKS = "offerDoneTasks";
+
+/** The Operations operation that sends a morning plan / evening wrap-up with one-tap buttons. */
+export const OFFER_NUDGES = "offerNudges";

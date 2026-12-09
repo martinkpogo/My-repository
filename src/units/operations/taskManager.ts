@@ -35,6 +35,10 @@ export interface OpenTask {
   priority?: string;
   /** The task's comments (Notes), e.g. "Posts Wed 23 Dec" on a Sunday-check task. */
   notes?: string;
+  /** The task's category (e.g. "ENIG"). */
+  category?: string;
+  /** "YYYY-MM-DD" (UTC) of the task's last edit in Notion. */
+  edited?: string;
 }
 
 /** The time zone "today" is judged in: the morning brief's, else UTC (Accra is UTC+0). */
@@ -78,6 +82,8 @@ export function toOpenTask(page: NotionPage): OpenTask {
     due: typeof dueStart === "string" && dueStart.length >= 10 ? dueStart.slice(0, 10) : undefined,
     priority: props["Priority"]?.select?.name || undefined,
     ...(plainText(props["Notes"]).trim() ? { notes: plainText(props["Notes"]).trim() } : {}),
+    ...(props["Category"]?.select?.name ? { category: props["Category"].select.name } : {}),
+    ...(typeof page.last_edited_time === "string" ? { edited: page.last_edited_time.slice(0, 10) } : {}),
   };
 }
 

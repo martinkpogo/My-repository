@@ -237,6 +237,16 @@ export const SEMANTIC_TASK_REGISTRY: Readonly<Record<SemanticTaskId, SemanticTas
     name: "Task Manager Prioritise",
     description: "Orders Martin's open tasks (name, due date, priority, status) with a short reason each, when he asks what to do first in the Tasks topic. Read-only advice; when blocked, the Task Manager orders them by fixed rules instead. business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-09).",
   },
+  "operations.task_plan": {
+    id: "operations.task_plan",
+    name: "Task Manager Goal Plan",
+    description: "Breaks one goal Martin sends in the Tasks topic (e.g. an outbound campaign or a portfolio piece) into a short ordered list of steps. Advice only: shown on one list and written only on his approval; when blocked, a fixed checklist is used instead. business_sensitive / TOKEN_SAFE_RUNTIME, as Martin's other task messages (2026-12-10).",
+  },
+  "operations.task_coach": {
+    id: "operations.task_coach",
+    name: "Task Manager Weekly Coaching Note",
+    description: "Suggests one change for next week from the counts of what Martin finished by category, how many tasks are overdue and how many are open (no task names). Advice only, shown in the Sunday review; when blocked, a fixed rule gives the suggestion. business_sensitive / TOKEN_SAFE_RUNTIME, as Martin's other task messages (2026-12-10).",
+  },
   "operations.task_draft": {
     id: "operations.task_draft",
     name: "Task Manager Task Draft",
