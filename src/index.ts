@@ -46,6 +46,7 @@ import { CRON_STAMP_MIN_INTERVAL_MS, kvDelete, kvGet, kvList, kvPut, kvPutHeartb
 import { maybeSendMorningBrief } from "./morningBrief";
 import { maybeRunWeeklyCalendarCheck } from "./units/operations/weeklyCalendars";
 import { maybeRunDoneCheck } from "./units/operations/doneCheck";
+import { maybeSendFridayNudge, maybeSendWeeklyReview } from "./units/operations/reminders";
 import { consumeEnigSuggestion, ENIG_SUGGEST_CALLBACK } from "./enigSuggestion";
 import { consumeRecordsOffer, ENIG_RECORDS_CALLBACK } from "./enigRecords";
 import { enigChatReply } from "./chat";
@@ -550,6 +551,10 @@ export default {
     // The Task Manager's Sunday calendar check (Martin, 2026-12-08): once a
     // week, self-throttled (src/units/operations/weeklyCalendars.ts). It only
     // offers a list; nothing is written without Martin's approval.
+    // Task Manager reminders (Martin, 2026-12-09): the Sunday weekly review goes
+    // out before the Sunday calendar check; the Friday-deadline nudge on Thursday.
+    await maybeSendWeeklyReview(env).catch((err) => console.error("scheduled: weekly review failed", err));
+    await maybeSendFridayNudge(env).catch((err) => console.error("scheduled: Friday nudge failed", err));
     await maybeRunWeeklyCalendarCheck(env).catch((err) => console.error("scheduled: weekly calendar check failed", err));
     // The Task Manager's evening Drive check (Martin, 2026-12-09): once a day
     // from 19:00, self-throttled (src/units/operations/doneCheck.ts). Offers
