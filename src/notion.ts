@@ -64,6 +64,7 @@ const SOURCE_LABELS: Record<GovernedSource, string> = {
   payments: "Payments",
   tasks: "Tasks",
   task_calendars: "Weekly calendars",
+  recurring_tasks: "Recurring tasks",
 };
 
 /**

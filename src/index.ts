@@ -46,6 +46,7 @@ import { CRON_STAMP_MIN_INTERVAL_MS, kvDelete, kvGet, kvList, kvPut, kvPutHeartb
 import { maybeSendMorningBrief } from "./morningBrief";
 import { maybeRunWeeklyCalendarCheck } from "./units/operations/weeklyCalendars";
 import { maybeRunDoneCheck } from "./units/operations/doneCheck";
+import { maybeOfferRecurring } from "./units/operations/recurring";
 import { maybeSendFridayNudge, maybeSendWeeklyReview } from "./units/operations/reminders";
 import { consumeEnigSuggestion, ENIG_SUGGEST_CALLBACK } from "./enigSuggestion";
 import { consumeRecordsOffer, ENIG_RECORDS_CALLBACK } from "./enigRecords";
@@ -560,6 +561,9 @@ export default {
     // from 19:00, self-throttled (src/units/operations/doneCheck.ts). Offers
     // tasks to mark done; nothing changes without Martin's approval.
     await maybeRunDoneCheck(env).catch((err) => console.error("scheduled: done check failed", err));
+    // Recurring tasks (Martin, 2026-12-09): from 19:00, tomorrow's repeating
+    // tasks are offered for approval (src/units/operations/recurring.ts).
+    await maybeOfferRecurring(env).catch((err) => console.error("scheduled: recurring tasks failed", err));
     try {
       await discoverPendingHandoffsAllUnits(env);
       await checkStaleHandoffs(env);

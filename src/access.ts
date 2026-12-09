@@ -66,9 +66,9 @@ import { findManifestAction } from "./units/unitManifest";
  * comparing anything, so a manifest can never be stale about, or assert,
  * an environment-specific id.
  */
-export type GovernedSource = "entities" | "matters" | "proposals" | "handoffs" | "leads" | "activity_log" | "call_notes" | "payments" | "tasks" | "task_calendars";
+export type GovernedSource = "entities" | "matters" | "proposals" | "handoffs" | "leads" | "activity_log" | "call_notes" | "payments" | "tasks" | "task_calendars" | "recurring_tasks";
 
-const allSources: readonly GovernedSource[] = ["entities", "matters", "proposals", "handoffs", "leads", "activity_log", "call_notes", "payments", "tasks", "task_calendars"];
+const allSources: readonly GovernedSource[] = ["entities", "matters", "proposals", "handoffs", "leads", "activity_log", "call_notes", "payments", "tasks", "task_calendars", "recurring_tasks"];
 
 /** The one operation an action can be approval-gated for. `create` and `update` are distinguished deliberately: an approval authorizes creating a governed record or changing an existing one, and these are different commitments. */
 export type GovernedOperation = "create" | "update";
@@ -281,6 +281,10 @@ export function governedSourceDataSourceId(env: Env, source: GovernedSource): st
       // 2026-12-08): the calendars the Task Manager reads every Sunday.
       // Read-only to the Runtime; optional in Env. Never a Handoff source.
       return env.TASK_CALENDARS_DATA_SOURCE_ID ?? "";
+    case "recurring_tasks":
+      // Martin's Recurring tasks list (Operations / Task Management,
+      // 2026-12-09): read-only to the Runtime; optional in Env. Never a Handoff source.
+      return env.RECURRING_TASKS_DATA_SOURCE_ID ?? "";
   }
 }
 

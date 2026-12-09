@@ -115,6 +115,11 @@ TASKS_DATA_SOURCE_ID = "430cb004-e583-8142-820a-000bcf23eb55"
 # evening the Task Manager reads the active ones, read-only, and offers next
 # week's posts for approval. The worker's Notion integration must be added to it.
 TASK_CALENDARS_DATA_SOURCE_ID = "430cb004-e583-81f7-bf12-000b6ab115f3"
+# Martin's Recurring tasks list (Operations / Task Management, 2026-12-09):
+# Task, Repeat (Weekly / Every 2 weeks / Monthly), Day, Day of month, Starts,
+# Category, Priority, Active. Read-only to the Runtime; each due task is offered
+# the evening before for approval. The worker's Notion integration must be added to it.
+RECURRING_TASKS_DATA_SOURCE_ID = "431cb004-e583-81c0-a025-000b65f8ef06"
 # Research (Operation Records / Research): results of Martin-started research
 # (/research, /deep_research -- Build Decision, 15 Nov 2026). Written only
 # under the operator_research Access context; never a client name.
