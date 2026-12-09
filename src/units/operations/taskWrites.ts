@@ -6,10 +6,11 @@ import { generate } from "../../ai";
 import { logActivity } from "../../log";
 import { sendHatMessage, type HatMessageTarget, type InlineButton } from "../../telegram";
 import { escapeTelegramMarkdown } from "../../runtime/workStatus";
-import { localDate, taskTimeZone, toOpenTask } from "./taskManager";
+import { LIST_NUMBERS_KEY, localDate, taskTimeZone, toOpenTask, type ListedTask } from "./taskManager";
+import { kvGet } from "../../kvStore";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
-import { groupedPostLines } from "./taskListFormat";
+import { groupedPostLines, shortLabel } from "./taskListFormat";
 
 /**
  * Task Manager, Stage 2 (Martin, 2026-12-08): add a task and change a task,
@@ -575,8 +576,11 @@ export async function handleUpdateTaskRequest(env: Env, state: WorkState, text: 
   const today = localDate(now, taskTimeZone(env));
   const { reference, changes } = parseTaskChange(text, today);
   if (!changes.status && !changes.due && !changes.priority) {
-    return stop(env, state, 'I couldn\'t see what to change. Try "done: <task>", "move <task> to Friday" or "<task> high priority". Nothing was changed.');
+    return stop(env, state, 'I couldn\'t see what to change. Try "done 2", "done: <task>", "move <task> to Friday" or "<task> high priority". Nothing was changed.');
   }
+  // "done 2", "done 1 3 4", "move 3 to Monday": numbers from the last list shown (Martin, 2026-12-09).
+  const numbers = listNumbersIn(reference);
+  if (numbers) return changeByNumbers(env, state, numbers, changes);
   let pages: NotionPage[];
   try {
     pages = await queryDataSource(env, dataSourceId, workSessionContext(state), OPEN_FILTER, { pageSize: 100 });
@@ -600,6 +604,131 @@ export async function handleUpdateTaskRequest(env: Env, state: WorkState, text: 
   if (changes.priority) lines.push(`Priority: ${before.priority ?? "none"} → ${changes.priority}`);
   lines.push("", "Nothing is changed until you tap ✅ Save.");
   return sendCard(env, state, { kind: "update", pageId: match.page.id, name: match.name, before, changes }, lines.join("\n"), `Change task: ${match.name}`);
+}
+
+/** The list numbers a change names ("2", "1 3 4", "1, 3 and 4"), or undefined when it names a task by words. Pure. */
+export function listNumbersIn(reference: string): number[] | undefined {
+  if (!/^\s*#?\d{1,3}(?:\s*(?:,|and|&|\s)\s*#?\d{1,3})*\s*$/i.test(reference)) return undefined;
+  return [...new Set((reference.match(/\d{1,3}/g) ?? []).map(Number))];
+}
+
+async function changeByNumbers(env: Env, state: WorkState, numbers: number[], changes: { status?: string; due?: string; priority?: string }): Promise<WorkState> {
+  let listed: ListedTask[] = [];
+  try {
+    listed = JSON.parse((await kvGet(env, LIST_NUMBERS_KEY)) ?? "[]") as ListedTask[];
+  } catch {
+    listed = [];
+  }
+  if (listed.length === 0) return stop(env, state, 'Send "list" first, so the numbers match what you see. Nothing was changed.');
+  const missing = numbers.filter((n) => !listed.some((t) => t.n === n));
+  if (missing.length) {
+    return stop(env, state, `There's no task ${missing.join(", ")} in your last list (it has ${listed.length}). Send "list" to see the current numbers. Nothing was changed.`);
+  }
+  const items: NonNullable<OperationsWorkState["pendingMany"]>["items"] = [];
+  const closed: string[] = [];
+  for (const n of numbers) {
+    const entry = listed.find((t) => t.n === n)!;
+    let row: ReturnType<typeof toOpenTask>;
+    try {
+      row = toOpenTask(await getPage(env, entry.id, workSessionContext(state)));
+    } catch (err) {
+      console.error(`Task Manager: could not read task ${entry.id}`, err);
+      return stop(env, state, "I couldn't read those tasks just now, so nothing was changed. Please try again shortly.");
+    }
+    if (row.status === "Done" || row.status === "Archived") {
+      closed.push(`${n}. ${escapeTelegramMarkdown(row.name)} (already ${row.status.toLowerCase()})`);
+      continue;
+    }
+    items.push({ n, pageId: entry.id, name: row.name, before: { status: row.status, due: row.due, priority: row.priority } });
+  }
+  if (items.length === 0) return stop(env, state, `Nothing to change:\n${closed.join("\n")}`);
+  const what = [
+    changes.status ? `Status → ${changes.status}` : null,
+    changes.due ? `Due → ${formatDate(changes.due)}` : null,
+    changes.priority ? `Priority → ${changes.priority}` : null,
+  ].filter(Boolean);
+  if (items.length === 1) {
+    // One task: the ordinary single-task card.
+    const [only] = items;
+    const lines = [`*Change task — ${escapeTelegramMarkdown(only!.name)}*`];
+    if (changes.status) lines.push(`Status: ${only!.before.status || "none"} → ${changes.status}`);
+    if (changes.due) lines.push(`Due: ${only!.before.due ? formatDate(only!.before.due) : "none"} → ${formatDate(changes.due)}`);
+    if (changes.priority) lines.push(`Priority: ${only!.before.priority ?? "none"} → ${changes.priority}`);
+    if (closed.length) lines.push("", `Left out: ${closed.join("; ")}`);
+    lines.push("", "Nothing is changed until you tap ✅ Save.");
+    return sendCard(env, state, { kind: "update", pageId: only!.pageId, name: only!.name, before: only!.before, changes }, lines.join("\n"), `Change task: ${only!.name}`);
+  }
+  const message = [
+    `*Change ${items.length} tasks — ${what.join(", ")}*`,
+    "",
+    ...items.map((i) => `${i.n}. ${escapeTelegramMarkdown(shortLabel(i.name))}`),
+    ...(closed.length ? ["", `Left out: ${closed.join("; ")}`] : []),
+    "",
+    "Nothing is changed until you tap ✅ Save.",
+  ].join("\n");
+  const buttons: InlineButton[][] = [
+    [
+      { text: `✅ Save ${items.length}`, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:manyok` },
+      { text: "❌ Cancel", callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:manyno` },
+    ],
+  ];
+  operationsOf(state).pendingMany = { items, changes };
+  state.stage = "awaiting_task_approval";
+  state.pendingActionSummary = { label: `Change ${items.length} tasks`, message, buttons, createdAt: new Date().toISOString() };
+  await say(env, state, message, buttons);
+  return state;
+}
+
+/** ✅ / ❌ on a several-tasks card: each task is re-read, changed only if nobody changed it since, and read back. */
+async function handleManyTap(env: Env, state: WorkState, approved: boolean): Promise<WorkState> {
+  const ops = operationsOf(state);
+  const pending = ops.pendingMany;
+  ops.pendingMany = undefined;
+  state.pendingActionSummary = undefined;
+  if (!pending) {
+    await say(env, state, "There's no pending change on this card any more. Nothing was changed.");
+    return state;
+  }
+  if (!approved) {
+    state.stage = "cancelled";
+    await say(env, state, "Cancelled. Nothing was changed.");
+    return state;
+  }
+  const dataSourceId = env.TASKS_DATA_SOURCE_ID ?? "";
+  const done: string[] = [];
+  const skipped: string[] = [];
+  for (const item of pending.items) {
+    const single: PendingTask = { kind: "update", pageId: item.pageId, name: item.name, before: item.before, changes: pending.changes };
+    try {
+      const row = toOpenTask(await getPage(env, item.pageId, workSessionContext(state)));
+      if (row.status !== item.before.status || row.due !== item.before.due || row.priority !== item.before.priority) {
+        skipped.push(`${item.n}. ${escapeTelegramMarkdown(item.name)} (changed since)`);
+        continue;
+      }
+      const proof = mintApprovalProofForWork(state, dataSourceId);
+      await updatePage(env, item.pageId, propertiesFor(single), workSessionContext(state, proof));
+      const after = await getPage(env, item.pageId, workSessionContext(state));
+      if (readBackDifferences(after, single).length) skipped.push(`${item.n}. ${escapeTelegramMarkdown(item.name)} (saved, but check it in Notion)`);
+      else done.push(`${item.n}. ${escapeTelegramMarkdown(shortLabel(item.name))}`);
+    } catch (err) {
+      console.error(`Task Manager: change failed for ${item.pageId}`, err);
+      skipped.push(`${item.n}. ${escapeTelegramMarkdown(item.name)} (not changed: the write failed)`);
+    }
+  }
+  state.stage = skipped.length ? "cancelled" : "complete";
+  await logActivity(env, {
+    entry: `Tasks changed by number: ${done.length} of ${pending.items.length}`,
+    type: skipped.length ? "Blocker" : "Activity",
+    area: "Operations",
+    activity: "Approved by Martin in Telegram; each task re-read, updated and read back.",
+    decisionRationale: skipped.length ? `${skipped.length} task(s) not cleanly changed.` : undefined,
+    outcome: skipped.length ? "Blocked" : "Complete",
+    workId: state.workId,
+  });
+  const lines = [`✅ Updated ${done.length} of ${pending.items.length}:`, ...done];
+  if (skipped.length) lines.push("", "⚠️ Not changed:", ...skipped);
+  await say(env, state, lines.join("\n"));
+  return state;
 }
 
 /** ✏️'s reply: Martin's corrected wording, redrafted by the same Action's entry. */
@@ -646,6 +775,7 @@ function readBackDifferences(page: NotionPage, pending: PendingTask): string[] {
  * the Tasks database. The staged draft is consumed first, so a second tap is a no-op.
  */
 export async function handleTaskCardTap(env: Env, state: WorkState, approved: boolean, value?: string, now: Date = new Date()): Promise<WorkState> {
+  if (value === "manyok" || value === "manyno") return handleManyTap(env, state, value === "manyok");
   if (value === "saveall" || value === "bulkok" || value === "bulkback") return handleBulkTap(env, state, value, now);
   if (value && value !== "approve" && value !== "reject" && value !== "edit") return handleGuideTap(env, state, value, now);
   const pending = state.operations?.pendingTask;
