@@ -117,7 +117,7 @@ function mockFetch(t: any, opts: { existing?: any[]; list?: any[] | "fail"; shee
     }
     if (u.includes("googleapis.com")) {
       if (method !== "GET") log.googleWrites += 1;
-      if (u.includes("?fields=sheets.properties")) return ok({ sheets: [{ properties: { title: "Sheet1" } }] });
+      if (u.includes("?fields=")) return ok({ properties: { title: "ReadyTom Calendar December 2026" }, sheets: [{ properties: { title: "Sheet1" } }] });
       return ok({ valueRanges: [{ values: opts.sheet ?? CALENDAR }] });
     }
     if (u.includes("api.notion.com")) {
@@ -181,6 +181,7 @@ test("Task Manager weekly: on Sunday 18:00 it looks at the week after the coming
     notes: "Posts Wed 23 Dec",
     category: "Client work",
     priority: "Medium",
+    postDate: "2026-12-23",
   });
 });
 
@@ -214,9 +215,9 @@ test("Task Manager weekly: Sunday evening offers the posts to prepare this week 
   assert.strictEqual(log.googleWrites, 0, "the calendar is only read");
   const list = log.sends.at(-1)!;
   assert.strictEqual(list.message_thread_id, TASKS_TOPIC);
-  assert.match(list.text, /Sunday calendar check:\* 2 posts going out Mon 21 Dec – Sun 27 Dec to prepare this week, all due Fri 18 Dec, from 1 calendar\./);
-  assert.match(list.text, /Save all 2 tasks\?\*\nAll due Fri, 18 Dec 2026\./);
-  assert.match(list.text, /1\. Morning routine reel · Posts Mon 21 Dec · Client work · Medium\n2\. Weekend breakfast · Posts Sun 27 Dec · Client work · Medium/);
+  assert.match(list.text, /📅 \*Sunday calendar check\* — posts going out Mon 21 Dec – Sun 27 Dec\n2 new posts · 1 already in Tasks \(left out\) · to prepare this week, all due Fri 18 Dec/);
+  assert.match(list.text, /Save all 2 tasks\?\*\nAll due Fri, 18 Dec 2026 · Priority: Medium · Category: Client work/);
+  assert.match(list.text, /\*Mon 21 Dec\*\n• Morning routine reel\n\n\*Sun 27 Dec\*\n• Weekend breakfast/, "grouped by the day each post goes out");
   assert.ok(!/this week \(already|FAQ carousel|New year|Evergreen/.test(list.text), "outside the posting week, already in Tasks, or undated: left out");
   const work = [...works.values()][0]!;
   assert.deepStrictEqual(buttonsOf(list), [`taskcard:${work.workId}:bulkok`, `taskcard:${work.workId}:bulkback`, `taskcard:${work.workId}:cancel`]);

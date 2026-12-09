@@ -62,7 +62,7 @@ interface Log {
 }
 
 /** Google returns `google`; Notion echoes a saved row; the AI provider is refused, as a blocked call would be. */
-function mockFetch(t: any, google: (url: string) => Response): Log {
+function mockFetch(t: any, google: (url: string) => Response, existingTasks: any[] = []): Log {
   const log: Log = { urls: [], sends: [], writes: [], googleWrites: 0 };
   const pagesById = new Map<string, any>();
   const original = globalThis.fetch;
@@ -80,6 +80,8 @@ function mockFetch(t: any, google: (url: string) => Response): Log {
     }
     if (u.includes("api.notion.com")) {
       const method = init?.method ?? "GET";
+      // The import's check of what is already in Tasks.
+      if (u.includes("/query")) return new Response(JSON.stringify({ results: existingTasks }), { status: 200 });
       if (method !== "GET") log.writes.push({ method, url: u, body });
       // A read-back returns what was saved under that page id.
       let saved = body;
@@ -118,8 +120,14 @@ function mockFetch(t: any, google: (url: string) => Response): Log {
 
 /** A spreadsheet with these tabs: its tab list, then every tab's values. */
 const spreadsheet = (tabs: Record<string, string[][]>, hidden: string[] = []) => (url: string) =>
-  url.includes("?fields=sheets.properties")
-    ? new Response(JSON.stringify({ sheets: Object.keys(tabs).concat(hidden).map((title) => ({ properties: { title, hidden: hidden.includes(title) } })) }), { status: 200 })
+  url.includes("?fields=")
+    ? new Response(
+        JSON.stringify({
+          properties: { title: "ReadyTom Calendar December 2026" },
+          sheets: Object.keys(tabs).concat(hidden).map((title) => ({ properties: { title, hidden: hidden.includes(title) } })),
+        }),
+        { status: 200 },
+      )
     : new Response(JSON.stringify({ valueRanges: Object.values(tabs).map((values) => ({ values })) }), { status: 200 });
 const sheet = (rows: string[][]) => spreadsheet({ Sheet1: rows });
 const taskWrites = (log: Log) => log.writes.filter((w) => w.body?.parent?.data_source_id === TASKS_DS);
@@ -207,13 +215,17 @@ test("Task Manager S3b: a calendar link reads only that sheet, lists the tasks f
   const state = await handleImportTasksRequest(fakeEnv(), workState(), `tasks from ${SHEET_LINK} this week`, NOW);
   const googleCalls = log.urls.filter((u) => u.includes("googleapis.com"));
   assert.deepStrictEqual(googleCalls, [
-    `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}?fields=sheets.properties(title,hidden)`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}?fields=properties.title,sheets.properties(title,hidden)`,
     `https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values:batchGet?ranges=${encodeURIComponent("'Sheet1'!A1:Z1000")}`,
   ]);
   assert.strictEqual(log.googleWrites, 0, "the file is only read");
-  const intro = log.sends.find((m) => m.text.includes("Found 2 tasks for this week"))!;
+  const intro = log.sends.find((m) => m.text.includes("📅"))!;
   assert.ok(intro, "the list was sent");
-  assert.match(intro.text, /1\. Instagram: Behind the scenes reel\n2\. LinkedIn: Case study carousel/);
+  assert.match(
+    intro.text,
+    /📅 \*ReadyTom Calendar December 2026\* — this week\n2 new posts\n\n\*Wed 9 Dec\*\n• Instagram · Behind the scenes reel\n\n\*Thu 10 Dec\*\n• LinkedIn · Case study carousel\n\nI'll go through them one at a time/,
+    "grouped by day, platform first",
+  );
   assert.ok(!intro.text.includes("Year in review"), "outside the period");
   assert.match(log.sends.at(-1)!.text, /Task 1 of 2:\* Instagram: Behind the scenes reel · Wed, 9 Dec 2026\n\nWhat priority\?/, "one message: the task, then its first question (the date came from the calendar)");
   assert.ok(buttonsOf(log.sends.at(-1)!).includes("taskcard:w1:pri_High_all"), "same-for-all buttons are offered while tasks remain");
@@ -275,7 +287,7 @@ test("Task Manager S3b: a Doc link reads that document and finds its task lines"
   const log = mockFetch(t, () => new Response(JSON.stringify(doc), { status: 200 }));
   await handleImportTasksRequest(fakeEnv(), workState(), DOC_LINK, NOW);
   assert.ok(log.urls.some((u) => u === `https://docs.googleapis.com/v1/documents/${SHEET_ID}`));
-  assert.ok(log.sends.some((m) => /Found 1 task for the next 2 weeks:\n1\. Shoot product photos/.test(m.text)));
+  assert.ok(log.sends.some((m) => /— the next 2 weeks\n1 new post\n\n\*No date\*\n• Shoot product photos/.test(m.text)));
 });
 
 test("Task Manager S3b: a file no connected account can open is reported, and nothing is added", async (t) => {
@@ -322,7 +334,7 @@ test("Task Manager S3b: every visible tab is read, and with several tabs each ta
   const batch = log.urls.find((u) => u.includes("values:batchGet"))!;
   assert.ok(batch.includes(encodeURIComponent("'META'!A1:Z1000")) && batch.includes(encodeURIComponent("'TikTok'!A1:Z1000")));
   assert.ok(!batch.includes("Old"), "a hidden tab is not read");
-  assert.ok(log.sends.some((m) => /Found 3 tasks for this week:\n1\. META: Giving back post\n2\. TikTok: Q&A clip\n3\. TikTok: Myth busting skit/.test(m.text)));
+  assert.ok(log.sends.some((m) => /3 new posts\n\n\*Wed 9 Dec\*\n• META · Giving back post\n• TikTok · Q&A clip\n\n\*Thu 10 Dec\*\n• TikTok · Myth busting skit/.test(m.text)));
 });
 
 // --- Save all remaining (Martin, 2026-12-08) ----------------------------------
@@ -356,7 +368,7 @@ test("Task Manager S3c: ⏩ shows every task and the shared details on one list,
   const list = log.sends.at(-1)!;
   assert.match(list.text, /Save all 3 tasks\?/);
   assert.match(list.text, /Priority: High · Category: Client work · Comments: none/);
-  assert.match(list.text, /1\. Instagram: Behind the scenes reel · Wed, 9 Dec 2026\n2\. LinkedIn: Case study carousel · Thu, 10 Dec 2026\n3\. Instagram: Year in review · Wed, 30 Dec 2026/);
+  assert.match(list.text, /\*Wed 9 Dec\*\n• Instagram · Behind the scenes reel\n\n\*Thu 10 Dec\*\n• LinkedIn · Case study carousel\n\n\*Wed 30 Dec\*\n• Instagram · Year in review/);
   assert.deepStrictEqual(buttonsOf(list), ["taskcard:w1:bulkok", "taskcard:w1:bulkback"]);
   assert.strictEqual(taskWrites(log).length, 0, "nothing before ✅ Save all");
   state = await tap(state, "bulkback");
@@ -431,7 +443,7 @@ test("Task Manager S3d: a message Telegram refuses is sent again, so the buttons
     globalThis.fetch = original;
   });
   await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this month`, NOW);
-  assert.ok(log.sends.some((m) => /Found 3 tasks/.test(m.text)), "the refused list was sent again and delivered");
+  assert.ok(log.sends.some((m) => /3 new posts/.test(m.text)), "the refused list was sent again and delivered");
 });
 
 test("Task Manager S3d: typing cancel ends an import; typing resend repeats the waiting question", async (t) => {
@@ -443,5 +455,29 @@ test("Task Manager S3d: typing cancel ends an import; typing resend repeats the 
   state = await handleTaskFieldReply(fakeEnv(), state, "cancel", NOW);
   assert.strictEqual(state.stage, "cancelled");
   assert.match(log.sends.at(-1)!.text, /Stopped\. Saved 0 of 3 tasks\./);
+  assert.strictEqual(taskWrites(log).length, 0);
+});
+
+// --- already in Tasks; short titles (Martin, 2026-12-09) ---------------------------
+
+test("Task Manager S3e: posts already in Tasks are left out and counted; titles are shortened only on screen", async (t) => {
+  const long = "Official launch of the #DiscoverReadyTOM Community Challenge with prizes for top entries";
+  const sheetRows = [["Date", "Platform", "Post"], ["09/12/2026", "Instagram", "Behind the scenes reel"], ["10/12/2026", "TikTok", long]];
+  const already = [{ id: "x", properties: { "Task name": { title: [{ plain_text: "instagram:  Behind the SCENES reel" }] }, Due: { date: { start: "2026-12-09" } } } }];
+  const log = mockFetch(t, sheet(sheetRows), already);
+  const state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this week`, NOW);
+  const intro = log.sends.find((m) => m.text.includes("📅"))!;
+  assert.match(intro.text, /1 new post · 1 already in Tasks \(left out\)/);
+  assert.match(intro.text, /• TikTok · Official launch of the #DiscoverReadyTOM Communit…\n/);
+  assert.ok(!intro.text.includes("Behind the scenes"), "the post already in Tasks is not offered");
+  assert.strictEqual(state.operations?.guide?.draft.name, `TikTok: ${long}`, "the full name is what would be saved");
+});
+
+test("Task Manager S3e: when every post is already in Tasks, it says so and adds nothing", async (t) => {
+  const already = ["Instagram: Behind the scenes reel", "LinkedIn: Case study carousel"].map((name) => ({ id: name, properties: { "Task name": { title: [{ plain_text: name }] } } }));
+  const log = mockFetch(t, sheet(CALENDAR), already);
+  const state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this week`, NOW);
+  assert.strictEqual(state.stage, "cancelled");
+  assert.match(log.sends.at(-1)!.text, /All 2 posts for this week in that file are already in Tasks/);
   assert.strictEqual(taskWrites(log).length, 0);
 });

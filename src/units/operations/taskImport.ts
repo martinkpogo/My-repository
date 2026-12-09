@@ -9,6 +9,9 @@ import { localDate, taskTimeZone } from "./taskManager";
 import { TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import { parseDue, startTaskImport } from "./taskWrites";
 import type { TaskDraft } from "./operationsState";
+import { countLine, groupedPostLines, withoutExisting } from "./taskListFormat";
+import { workSessionContext } from "../../access";
+import { plainText, queryDataSource } from "../../notion";
 
 /**
  * Task Manager, Stage 3b (Martin, 2026-12-08): tasks from a Google Sheet or
@@ -220,7 +223,7 @@ export interface SheetTab {
   rows: string[][];
 }
 
-type FileRead = { ok: true; kind: "sheet"; tabs: SheetTab[] } | { ok: true; kind: "doc"; text: string } | { ok: false; reason: string };
+type FileRead = { ok: true; kind: "sheet"; title?: string; tabs: SheetTab[] } | { ok: true; kind: "doc"; title?: string; text: string } | { ok: false; reason: string };
 
 /** Reads the one linked file, read-only, with whichever authorized Google account can open it. */
 async function readLinkedFile(env: Env, fileType: "google_doc" | "google_sheet", fileId: string): Promise<FileRead> {
@@ -239,23 +242,26 @@ async function readLinkedFile(env: Env, fileType: "google_doc" | "google_sheet",
       if (fileType === "google_doc") {
         const res = await fetch(`https://docs.googleapis.com/v1/documents/${encodeURIComponent(fileId)}`, { headers: { Authorization: `Bearer ${token}` } });
         if (!res.ok) continue; // This account can't open it: try the next one.
-        return { ok: true, kind: "doc", text: extractDocText(await res.json()) };
+        const doc = (await res.json()) as any;
+        return { ok: true, kind: "doc", title: typeof doc?.title === "string" ? doc.title : undefined, text: extractDocText(doc) };
       }
       // Every visible tab (Martin, 2026-12-08: a calendar keeps one tab per platform).
       const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(fileId)}`;
-      const meta = await fetch(`${base}?fields=sheets.properties(title,hidden)`, { headers: { Authorization: `Bearer ${token}` } });
+      const meta = await fetch(`${base}?fields=properties.title,sheets.properties(title,hidden)`, { headers: { Authorization: `Bearer ${token}` } });
       if (!meta.ok) continue;
-      const titles = (((await meta.json()) as any).sheets ?? [])
+      const metaJson = (await meta.json()) as any;
+      const fileTitle = typeof metaJson?.properties?.title === "string" ? metaJson.properties.title : undefined;
+      const titles = (metaJson.sheets ?? [])
         .map((sheet: any) => sheet?.properties)
         .filter((props: any) => props && typeof props.title === "string" && !props.hidden)
         .map((props: any) => props.title as string)
         .slice(0, MAX_TABS);
-      if (titles.length === 0) return { ok: true, kind: "sheet", tabs: [] };
+      if (titles.length === 0) return { ok: true, kind: "sheet", title: fileTitle, tabs: [] };
       const ranges = titles.map((title: string) => `ranges=${encodeURIComponent(`'${title.replace(/'/g, "''")}'!A1:Z1000`)}`).join("&");
       const values = await fetch(`${base}/values:batchGet?${ranges}`, { headers: { Authorization: `Bearer ${token}` } });
       if (!values.ok) continue;
       const valueRanges: any[] = ((await values.json()) as any).valueRanges ?? [];
-      return { ok: true, kind: "sheet", tabs: titles.map((title: string, i: number) => ({ title, rows: (valueRanges[i]?.values ?? []) as string[][] })) };
+      return { ok: true, kind: "sheet", title: fileTitle, tabs: titles.map((title: string, i: number) => ({ title, rows: (valueRanges[i]?.values ?? []) as string[][] })) };
     } catch (err) {
       console.error("Task Manager import: file read failed", err);
       continue;
@@ -290,15 +296,50 @@ export async function handleImportTasksRequest(env: Env, state: WorkState, text:
 
   const read = await findTasksInLinkedFile(env, parsed.fileType, parsed.fileId, window, today);
   if (!read.ok) return stop(env, state, `${read.reason} Nothing was added.`);
-  const tasks = read.tasks;
-  if (tasks.length === 0) {
+  if (read.tasks.length === 0) {
     return stop(env, state, `I didn't find any tasks for ${window.label} in that file. Nothing was added.`);
   }
+  // Posts already in Tasks (any status) are left out, as the Sunday check does (Martin, 2026-12-09).
+  let existing: { name: string }[];
+  try {
+    existing = await tasksAround(env, state, window);
+  } catch (err) {
+    console.error("Task Manager import: Tasks could not be read for duplicates", err);
+    return stop(env, state, "I couldn't read the Tasks database to leave out posts you already have, so nothing was added. Try again shortly.");
+  }
+  const { fresh: tasks, leftOut } = withoutExisting(read.tasks, existing);
+  if (tasks.length === 0) {
+    return stop(env, state, `All ${leftOut} post${leftOut === 1 ? "" : "s"} for ${window.label} in that file are already in Tasks. Nothing new to add.`);
+  }
   const taken = tasks.slice(0, MAX_IMPORTED_TASKS);
-  const list = taken.map((t, i) => `${i + 1}. ${escapeTelegramMarkdown(t.name ?? "")}`).join("\n");
-  const more = tasks.length > taken.length ? `\n\n(${tasks.length} found; taking the first ${taken.length}.)` : "";
-  const intro = `Found ${taken.length} task${taken.length === 1 ? "" : "s"} for ${window.label}:\n${list}${more}\n\nI'll go through them one at a time. Nothing is saved until you tap ✅ on each.`;
+  const more = tasks.length > taken.length ? ` (taking the first ${taken.length} of ${tasks.length})` : "";
+  const intro = [
+    `📅 *${escapeTelegramMarkdown(read.title ?? "Calendar")}* — ${window.label}`,
+    `${countLine(taken.length, leftOut)}${more}`,
+    "",
+    ...groupedPostLines(taken),
+    "",
+    'I\'ll go through them one at a time — or set priority/category "for all" and ⏩ Save all.',
+  ].join("\n");
   return startTaskImport(env, state, taken, intro, now);
+}
+
+/**
+ * The names of tasks already in Tasks around the period: due from ten days
+ * before it (a Sunday check's Friday) to its end. Read under the Work's own
+ * Access context; read-only.
+ */
+async function tasksAround(env: Env, state: WorkState, window: ImportWindow): Promise<{ name: string }[]> {
+  const from = new Date(`${window.from}T00:00:00Z`);
+  from.setUTCDate(from.getUTCDate() - 10);
+  const pages = await queryDataSource(
+    env,
+    env.TASKS_DATA_SOURCE_ID!,
+    workSessionContext(state),
+    { and: [{ property: "Due", date: { on_or_after: from.toISOString().slice(0, 10) } }, { property: "Due", date: { on_or_before: window.to } }] },
+    { pageSize: 100 },
+  );
+  return pages.map((page) => ({ name: plainText(page.properties?.["Task name"]).trim() }));
 }
 
 /**
@@ -312,14 +353,14 @@ export async function findTasksInLinkedFile(
   fileId: string,
   window: ImportWindow,
   today: string,
-): Promise<{ ok: true; tasks: TaskDraft[] } | { ok: false; reason: string }> {
+): Promise<{ ok: true; tasks: TaskDraft[]; title?: string } | { ok: false; reason: string }> {
   const file = await readLinkedFile(env, fileType, fileId);
   if (!file.ok) return file;
   const fileText =
     file.kind === "sheet"
       ? file.tabs.map((tab) => `## Tab: ${tab.title}\n${tab.rows.map((r) => r.map((c) => clean(c ?? "")).join("\t")).join("\n")}`).join("\n\n")
       : file.text;
-  if (!fileText.trim()) return { ok: true, tasks: [] };
+  if (!fileText.trim()) return { ok: true, tasks: [], title: file.title };
 
   let raw: AiImport | null = null;
   try {
@@ -341,5 +382,5 @@ export async function findTasksInLinkedFile(
     console.error("Task Manager import: AI read failed; reading by rules", err);
   }
   const found = acceptAiImport(raw) ?? (file.kind === "sheet" ? tasksFromSheetTabs(file.tabs, today) : tasksFromDocText(file.text, today));
-  return { ok: true, tasks: inWindow(found, window) };
+  return { ok: true, tasks: inWindow(found, window), title: file.title };
 }
