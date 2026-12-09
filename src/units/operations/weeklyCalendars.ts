@@ -11,6 +11,7 @@ import { localDate, taskTimeZone } from "./taskManager";
 import { findTasksInLinkedFile, type ImportWindow } from "./taskImport";
 import { OFFER_WEEKLY_TASKS, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { TaskDraft } from "./operationsState";
+import { countLine, withoutExisting } from "./taskListFormat";
 
 /**
  * The Sunday calendar check (Martin, 2026-12-08). Once a week, on Sunday from
@@ -86,28 +87,19 @@ function shortDate(isoDate: string): string {
 
 /** A calendar post as a task for the preparation week: due that Friday, its posting date in the comments. Pure. */
 export function asPreparationTask(post: TaskDraft, dueFriday: string): TaskDraft {
-  return { name: post.name, due: dueFriday, notes: post.due ? `Posts ${shortDate(post.due)}` : undefined, category: post.category, priority: post.priority };
+  return {
+    name: post.name,
+    due: dueFriday,
+    notes: post.due ? `Posts ${shortDate(post.due)}` : undefined,
+    category: post.category,
+    priority: post.priority,
+    postDate: post.due,
+  };
 }
 
-function normalise(name: string): string {
-  return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-}
-
-/**
- * Leaves out posts already in Tasks under the same name (among the tasks due
- * in the two weeks the check covers, whether added by hand with the posting
- * date or by an earlier check with the Friday). Pure.
- */
+/** Leaves out posts already in Tasks under the same name, and repeats (see taskListFormat.ts). Pure. */
 export function dropExisting(items: TaskDraft[], existing: { name: string; due?: string }[]): TaskDraft[] {
-  const seen = new Set(existing.map((t) => normalise(t.name)));
-  const out: TaskDraft[] = [];
-  for (const item of items) {
-    const key = normalise(item.name ?? "");
-    if (seen.has(key)) continue;
-    seen.add(key); // the same post listed twice is offered once
-    out.push(item);
-  }
-  return out;
+  return withoutExisting(items, existing).fresh;
 }
 
 async function existingTasksIn(env: Env, window: ImportWindow): Promise<{ name: string; due?: string }[]> {
@@ -180,8 +172,9 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
   }
 
   let fresh: TaskDraft[];
+  let leftOut = 0;
   try {
-    fresh = dropExisting(found, await existingTasksIn(env, covered));
+    ({ fresh, leftOut } = withoutExisting(found, await existingTasksIn(env, covered)));
   } catch (err) {
     console.error("Weekly calendars: Tasks could not be read for duplicates", err);
     await say("⚠️ Sunday calendar check: I couldn't read the Tasks database to leave out posts you already have, so I haven't offered anything. Send a calendar link with \"next 14 days\" to add them by hand.");
@@ -198,7 +191,10 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
   }
 
   const more = fresh.length > taken.length ? ` (${fresh.length} found; showing the first ${taken.length})` : "";
-  const intro = `*Sunday calendar check:* ${taken.length} post${taken.length === 1 ? "" : "s"} going out ${posting.label.replace(/^the week of /, "")} to prepare this week, all due ${shortDate(dueFriday)}, from ${calendars.length} calendar${calendars.length === 1 ? "" : "s"}${more}.${unreadLine}`;
+  const intro = [
+    `📅 *Sunday calendar check* — posts going out ${posting.label.replace(/^the week of /, "")}`,
+    `${countLine(taken.length, leftOut)} · to prepare this week, all due ${shortDate(dueFriday)}${more}`,
+  ].join("\n") + unreadLine;
   try {
     const workId = newWorkId();
     const stub = getSessionStub(env, workId);

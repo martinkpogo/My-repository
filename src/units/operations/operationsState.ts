@@ -14,6 +14,8 @@ export interface TaskDraft {
   priority?: string;
   category?: string;
   notes?: string;
+  /** For a post from a calendar: the day it goes out, when that differs from the due date (the Sunday check's Friday). Never saved. */
+  postDate?: string;
 }
 
 /** A task draft waiting for Martin's ✅ on its card. Nothing is written to Notion until he approves it. */

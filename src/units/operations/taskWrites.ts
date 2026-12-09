@@ -9,6 +9,7 @@ import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { localDate, taskTimeZone, toOpenTask } from "./taskManager";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
+import { groupedPostLines } from "./taskListFormat";
 
 /**
  * Task Manager, Stage 2 (Martin, 2026-12-08): add a task and change a task,
@@ -802,17 +803,29 @@ export async function startTaskImport(env: Env, state: WorkState, items: TaskDra
  */
 async function sendBulkList(env: Env, state: WorkState, pending: PendingTask & { kind: "create" }, queue: TaskImportQueue, backLabel: string, weekly = false): Promise<WorkState> {
   const tasks: TaskDraft[] = [pending, ...remainingDrafts(queue)];
-  const shared = queue.sameForAll.values;
-  const sharedLine = weekly
-    ? `All due ${pending.due ? formatDate(pending.due) : "with no date"}. Category and priority are each calendar's defaults (Notion: Weekly calendars).`
-    : `Priority: ${shared.priority ?? "none"} · Category: ${shared.category ? escapeTelegramMarkdown(shared.category) : "none"} · Comments: ${shared.notes ? escapeTelegramMarkdown(shared.notes) : "none"}`;
-  const lines = tasks.map((t, i) => {
-    const bits = weekly
-      ? [escapeTelegramMarkdown(t.name ?? ""), t.notes ? escapeTelegramMarkdown(t.notes) : "no posting date", t.category ? escapeTelegramMarkdown(t.category) : "no category", t.priority ?? "no priority"]
-      : [escapeTelegramMarkdown(t.name ?? ""), t.due ? formatDate(t.due) : "no date"];
-    return `${i + 1}. ${bits.join(" · ")}`;
-  });
-  const message = [`*Save all ${tasks.length} task${tasks.length === 1 ? "" : "s"}?*`, sharedLine, "", ...lines, "", "Nothing is saved until you tap ✅ Save all."].join("\n");
+  // The details every task shares, on one line; a detail that differs between tasks is left off it.
+  const same = (pick: (t: TaskDraft) => string | undefined) => {
+    const values = new Set(tasks.map(pick));
+    return values.size === 1 ? [...values][0] : null;
+  };
+  const due = same((t) => t.due);
+  const priority = same((t) => t.priority);
+  const category = same((t) => t.category);
+  const notes = same((t) => t.notes);
+  const shared = [
+    weekly && due ? `All due ${formatDate(due)}` : null,
+    priority !== null ? `Priority: ${priority ?? "none"}` : null,
+    category !== null ? `Category: ${category ? escapeTelegramMarkdown(category) : "none"}` : null,
+    !weekly && notes !== null ? `Comments: ${notes ? escapeTelegramMarkdown(notes) : "none"}` : null,
+  ].filter(Boolean);
+  const message = [
+    `*Save all ${tasks.length} task${tasks.length === 1 ? "" : "s"}?*`,
+    ...(shared.length ? [shared.join(" · ")] : []),
+    "",
+    ...groupedPostLines(tasks),
+    "",
+    "Nothing is saved until you tap ✅ Save all.",
+  ].join("\n");
   const buttons: InlineButton[][] = [
     [
       { text: `✅ Save all ${tasks.length}`, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:bulkok` },
