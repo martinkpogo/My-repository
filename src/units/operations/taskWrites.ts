@@ -10,6 +10,8 @@ import { LIST_NUMBERS_KEY, localDate, taskTimeZone, toOpenTask, type ListedTask 
 import { kvGet } from "../../kvStore";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { FormatQuestions, NudgeAct, NudgeItem, OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
+import { classifyOutboundText } from "../../ai/outboundGate";
+import { resolveAddressee } from "../../workspaceRouter";
 import { classifyFormat, countLine, expandFormats, groupedPostLines, shortLabel, withoutExisting } from "./taskListFormat";
 
 /**
@@ -804,6 +806,7 @@ function readBackDifferences(page: NotionPage, pending: PendingTask): string[] {
 export async function handleTaskCardTap(env: Env, state: WorkState, approved: boolean, value?: string, now: Date = new Date()): Promise<WorkState> {
   if (value && value.startsWith("fmt_")) return handleFormatTap(env, state, value, now);
   if (value && value.startsWith("nd_")) return handleNudgeTap(env, state, value, now);
+  if (value && value.startsWith("ho_")) return handleHandOffTap(env, state, value, now);
   if (value === "manyok" || value === "manyno") return handleManyTap(env, state, value === "manyok");
   if (value === "saveall" || value === "bulkok" || value === "bulkback") return handleBulkTap(env, state, value, now);
   if (value && value !== "approve" && value !== "reject" && value !== "edit") return handleGuideTap(env, state, value, now);
@@ -1126,6 +1129,211 @@ async function handleFormatTap(env: Env, state: WorkState, value: string, now: D
   return questions.next.kind === "import"
     ? finishImport(env, state, questions.items, questions.next, existing, now)
     : offerExpanded(env, state, withoutExisting(expandFormats(questions.items), existing).fresh, questions.next.intro);
+}
+
+// --- handing a task to another Hat in Workspace (Martin, 2026-12-10) -----------------------
+
+/** The Units a task may be handed to by name. Sales direct entry is paused, so only its Lead Generation Specialist is open. */
+const HAND_OFF_UNITS = ["Marketing", "Business Development", "Strategy", "Finance"] as const;
+
+const HAND_OFF_WORDS: Record<string, string> = {
+  EMAIL_DETECTED: "an email address",
+  PHONE_DETECTED: "a phone number",
+  ADDRESS_DETECTED: "an address",
+  NAME_FIELD_DETECTED: "a \"Name:\" field",
+  TITLE_NAME_DETECTED: "a person's name with a title",
+  CONTACT_CONTEXT_NAME_DETECTED: "a contact's name",
+  COMPANY_SUFFIX_DETECTED: "a company name (Ltd, Inc, …)",
+};
+
+/** Test-only seam, as elsewhere in the Runtime: replaces the Workspace start so a test can see what would be sent. */
+type HandOffDispatch = (env: Env, chatId: number, threadId: number | undefined, text: string, decision: { mode: "cowork"; unit: never; hat?: string }) => Promise<void>;
+let handOffDispatchOverride: HandOffDispatch | undefined;
+export function setHandOffDispatchForTest(fn: HandOffDispatch | undefined): void {
+  handOffDispatchOverride = fn;
+}
+
+/** Why the text may not be sent (in plain words, never quoting it), or null when it may. Pure. */
+export function handOffBlockReason(text: string): string | null {
+  // The shared check misses a local number written with spaces ("0244 123 456"); a hand-off is stricter.
+  if (/\b0\d{2,3}[\s-]\d{3}[\s-]\d{3,4}\b/.test(text)) return HAND_OFF_WORDS.PHONE_DETECTED!;
+  const hit = classifyOutboundText(text, false);
+  return hit.classification === "DEFINITELY_PROHIBITED" ? (HAND_OFF_WORDS[hit.reasonCategory] ?? "personal details") : null;
+}
+
+/** "hand 2 to Marketing" -> the list number and who it names (a Unit or a Hat), if anyone. Pure. */
+export function parseHandOff(text: string): { n?: number; unit?: string; hat?: string; unknown?: string } {
+  const m = text.match(/^\s*hand(?:\s*off)?\b[\s:,\-–—]*#?(\d{1,3})?\b[\s:,\-–—]*(?:(?:to|in|with|for|over\s+to)\s+)?(.*)$/i);
+  if (!m) return {};
+  const n = m[1] ? Number(m[1]) : undefined;
+  const dest = (m[2] ?? "").replace(/[.!\s]+$/, "").trim();
+  if (!dest) return { n };
+  const who = resolveAddressee(dest);
+  return who ? { n, unit: who.unit, hat: who.hat } : { n, unknown: dest };
+}
+
+function handOffText(task: { name: string; notes?: string }): string {
+  return task.notes ? `${task.name}. ${task.notes}` : task.name;
+}
+
+/** hand_off's entry: pick the task by its list number, show the exact text and where it goes. Writes nothing. */
+export async function handleHandOffRequest(env: Env, state: WorkState, text: string, now: Date = new Date()): Promise<WorkState> {
+  if (!env.TASKS_DATA_SOURCE_ID) return stop(env, state, NOT_CONFIGURED);
+  if (!(await definitionReadable(env))) return stop(env, state, NO_DEFINITION);
+  if (!env.WORKSPACE_TOPIC_ID) return stop(env, state, "The Workspace topic isn't configured for this worker, so I can't start work there.");
+  const parsed = parseHandOff(text);
+  if (parsed.n === undefined) return stop(env, state, 'Say which task by its number from "list", e.g. "hand 2 to Marketing". Nothing was started.');
+  if (parsed.unknown) {
+    return stop(env, state, `I don't know a Unit or Hat called "${escapeTelegramMarkdown(parsed.unknown.slice(0, 40))}". Try Marketing, Business Development, Strategy or Finance. Nothing was started.`);
+  }
+  if (parsed.unit === "Sales" && parsed.hat !== "Lead Generation Specialist") {
+    return stop(env, state, "Sales direct entry is paused (only its Lead Generation Specialist can be started from here). Pick another Unit. Nothing was started.");
+  }
+  if (parsed.unit === "Operations" || parsed.unit === "Creative & Design") {
+    return stop(env, state, `${parsed.unit} can't be started from Workspace yet. Pick another Unit. Nothing was started.`);
+  }
+  let listed: ListedTask[] = [];
+  try {
+    listed = JSON.parse((await kvGet(env, LIST_NUMBERS_KEY)) ?? "[]") as ListedTask[];
+  } catch {
+    listed = [];
+  }
+  const entry = listed.find((t) => t.n === parsed.n);
+  if (!entry) return stop(env, state, listed.length ? `There's no task ${parsed.n} in your last list (it has ${listed.length}). Send "list" for the current numbers. Nothing was started.` : 'Send "list" first, so the number matches what you see. Nothing was started.');
+  let row: ReturnType<typeof toOpenTask>;
+  try {
+    row = toOpenTask(await getPage(env, entry.id, workSessionContext(state)));
+  } catch (err) {
+    console.error(`Task Manager hand-off: could not read ${entry.id}`, err);
+    return stop(env, state, "I couldn't read that task just now, so nothing was started. Please try again shortly.");
+  }
+  if (row.status === "Done" || row.status === "Archived") return stop(env, state, `${escapeTelegramMarkdown(shortLabel(row.name))} is already ${row.status.toLowerCase()}. Nothing was started.`);
+  operationsOf(state).handOff = {
+    pageId: entry.id,
+    name: row.name,
+    before: { status: row.status, due: row.due, priority: row.priority },
+    text: handOffText(row),
+    unit: parsed.unit,
+    hat: parsed.hat,
+  };
+  void now;
+  return sendHandOffCard(env, state);
+}
+
+async function sendHandOffCard(env: Env, state: WorkState): Promise<WorkState> {
+  const pending = operationsOf(state).handOff!;
+  const b = (label: string, value: string): InlineButton => ({ text: label, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:${value}` });
+  state.stage = "awaiting_handoff_approval";
+  if (!pending.unit) {
+    const rows = [HAND_OFF_UNITS.map((u, i) => b(u, `ho_u_${i}`)).slice(0, 2), HAND_OFF_UNITS.map((u, i) => b(u, `ho_u_${i}`)).slice(2), [b("❌ Cancel", "ho_no")]];
+    await say(env, state, `*Hand to whom?*\n\n${escapeTelegramMarkdown(shortLabel(pending.name))}\n\nPick the Unit. It will start in Workspace and choose its own Hat.`, rows);
+    return state;
+  }
+  const where = pending.hat ? `${pending.unit} — ${pending.hat}` : pending.unit;
+  const blocked = handOffBlockReason(pending.text);
+  const message = [
+    `▶ *Hand to ${escapeTelegramMarkdown(where)}?*`,
+    "",
+    `Sent as: "${escapeTelegramMarkdown(pending.text)}"`,
+    "",
+    blocked
+      ? `⛔ That text contains ${blocked}, which isn't shared with another Unit. Tap ✏️ Edit text and take it out.`
+      : `It starts ${pending.unit} work in Workspace as if you'd typed it there${pending.hat ? "" : ", and that Unit picks its own Hat"}. The task is marked In progress. It goes to ${pending.unit}'s AI, so edit out any client names you don't want shared.`,
+  ].join("\n");
+  const actions = [...(blocked ? [] : [b("▶ Start", "ho_go")]), b("✏️ Edit text", "ho_edit"), b("❌ Cancel", "ho_no")];
+  state.pendingActionSummary = { label: `Hand to ${where}`, message, buttons: [actions], createdAt: new Date().toISOString() };
+  await say(env, state, message, [actions]);
+  return state;
+}
+
+/** ✏️'s reply on a hand-off card: the new text, checked again before it can be sent. */
+export async function handleHandOffTextReply(env: Env, state: WorkState, text: string): Promise<WorkState> {
+  state.awaiting = undefined;
+  const pending = state.operations?.handOff;
+  const clean = text.replace(/\s+/g, " ").trim().slice(0, 1000);
+  if (!pending || clean.length < 3) {
+    await say(env, state, "I need a line of text to send. Nothing was changed.");
+    return state;
+  }
+  pending.text = clean;
+  return sendHandOffCard(env, state);
+}
+
+async function handleHandOffTap(env: Env, state: WorkState, value: string, now: Date): Promise<WorkState> {
+  const ops = operationsOf(state);
+  const pending = ops.handOff;
+  if (!pending) {
+    await say(env, state, "That hand-off has already been dealt with. Nothing was started.");
+    return state;
+  }
+  if (value === "ho_no") {
+    ops.handOff = undefined;
+    state.stage = "cancelled";
+    state.pendingActionSummary = undefined;
+    await say(env, state, "Cancelled. Nothing was started.");
+    return state;
+  }
+  if (value === "ho_edit") {
+    state.awaiting = "handoff_text";
+    await say(env, state, "Send the text the way you want it sent. Nothing was started.");
+    return state;
+  }
+  const picked = value.match(/^ho_u_(\d)$/);
+  if (picked) {
+    const unit = HAND_OFF_UNITS[Number(picked[1])];
+    if (!unit) return state;
+    pending.unit = unit;
+    pending.hat = undefined;
+    return sendHandOffCard(env, state);
+  }
+  if (value !== "ho_go" || !pending.unit || handOffBlockReason(pending.text)) {
+    await say(env, state, "That button is out of date. Nothing was started.");
+    return state;
+  }
+  // Consumed first: a second tap starts nothing.
+  ops.handOff = undefined;
+  state.pendingActionSummary = undefined;
+  const label = escapeTelegramMarkdown(shortLabel(pending.name));
+  let row: ReturnType<typeof toOpenTask>;
+  try {
+    row = toOpenTask(await getPage(env, pending.pageId, workSessionContext(state)));
+  } catch (err) {
+    console.error(`Task Manager hand-off: could not re-read ${pending.pageId}`, err);
+    ops.handOff = pending;
+    await say(env, state, "I couldn't re-read the task just now, so nothing was started. Tap ▶ Start again to retry.");
+    return state;
+  }
+  if (row.status === "Done" || row.status === "Archived") {
+    state.stage = "cancelled";
+    await say(env, state, `${label} is already ${row.status.toLowerCase()}. Nothing was started.`);
+    return state;
+  }
+  try {
+    const dispatchCowork = handOffDispatchOverride ?? (await import("../../router")).dispatchCowork;
+    await dispatchCowork(env, state.chatId, Number(env.WORKSPACE_TOPIC_ID), pending.text, { mode: "cowork", unit: pending.unit as never, ...(pending.hat ? { hat: pending.hat } : {}) });
+  } catch (err) {
+    console.error("Task Manager hand-off: Workspace start failed", err);
+    ops.handOff = pending;
+    await logActivity(env, { entry: "Task hand-off could not be started in Workspace", type: "Blocker", area: "Operations", decisionRationale: err instanceof Error ? err.message : String(err), outcome: "Blocked", workId: state.workId });
+    await say(env, state, `⚠️ I couldn't start it in Workspace, so ${label} is unchanged. Tap ▶ Start to try again.`);
+    return state;
+  }
+  let marked = row.status === "In progress";
+  if (!marked) {
+    const single: PendingTask = { kind: "update", pageId: pending.pageId, name: pending.name, before: pending.before, changes: { status: "In progress" } };
+    try {
+      const proof = mintApprovalProofForWork(state, env.TASKS_DATA_SOURCE_ID ?? "");
+      await updatePage(env, pending.pageId, propertiesFor(single), workSessionContext(state, proof));
+      marked = readBackDifferences(await getPage(env, pending.pageId, workSessionContext(state)), single).length === 0;
+    } catch (err) {
+      console.error(`Task Manager hand-off: could not mark ${pending.pageId} In progress`, err);
+    }
+  }
+  state.stage = "complete";
+  await logActivity(env, { entry: `Task handed to ${pending.unit} in Workspace`, type: "Activity", area: "Operations", activity: "Martin approved the exact text on a card; the work was started in Workspace as if typed there.", outcome: "Complete", workId: state.workId });
+  await say(env, state, `▶ Started in Workspace: ${escapeTelegramMarkdown(pending.unit)}${pending.hat ? ` — ${escapeTelegramMarkdown(pending.hat)}` : ""}. ${label}${marked ? " is now In progress." : ` — I couldn't mark it In progress; please check it in Notion.`}`);
+  void now;
+  return state;
 }
 
 // --- the accountability partner's one-tap buttons (Martin, 2026-12-10) -------------------

@@ -67,6 +67,17 @@ export interface FormatQuestions {
   existing?: { name: string }[];
 }
 
+/** A task being handed to another Unit/Hat in Workspace (Martin, 2026-12-10), waiting for his approval of the exact text. */
+export interface PendingHandOff {
+  pageId: string;
+  name: string;
+  before: { status: string; due?: string; priority?: string };
+  /** Exactly what will be sent; Martin can edit it. */
+  text: string;
+  unit?: string;
+  hat?: string;
+}
+
 /** What a nudge button does to its task. */
 export type NudgeAct = "done" | "today" | "tom" | "drop";
 
@@ -86,6 +97,7 @@ export interface OperationsWorkState {
   formatQuestions?: FormatQuestions;
   /** The tasks the latest morning plan / wrap-up flagged. A button is Martin's approval of the exact change it names. */
   nudges?: { items: NudgeItem[]; gap?: boolean };
+  handOff?: PendingHandOff;
   /** One change to several tasks picked by their list numbers ("done 1 3 4"), waiting for ✅. */
   pendingMany?: {
     items: { n: number; pageId: string; name: string; before: { status: string; due?: string; priority?: string } }[];

@@ -31,7 +31,7 @@ import type { TaskDraft } from "./operationsState";
  * business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08); the intake
  * classification task is never called and stays unclassified (fail closed).
  */
-type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks" | "prioritise" | "delivery" | "plan_goal";
+type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks" | "prioritise" | "delivery" | "plan_goal" | "hand_off";
 
 /**
  * Each Action applies when the request names it (`requested_action`). In the
@@ -83,6 +83,15 @@ const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
       "Break a goal Martin sends (e.g. \"plan: outbound campaign for restaurants by 18 Dec\") into ordered steps with due dates up to the deadline, filed under ENIG, shown on one list and saved only when Martin approves it.",
   },
   {
+    name: "hand_off",
+    responsibility: "task_management",
+    consequence: "write",
+    requiresApproval: true,
+    applicability: named("hand_off"),
+    description:
+      "Hand one of Martin's listed tasks (by its number) to another Unit or Hat: shows the exact text and where it goes, and only on Martin's approval starts that work in Workspace as if he had typed it there, then marks the task In progress. Text containing contact details or company names is refused.",
+  },
+  {
     name: "add_task",
     responsibility: "task_management",
     consequence: "write",
@@ -119,6 +128,7 @@ export function taskCommandFor(text: string): TaskManagerAction | undefined {
   if (/^(?:prioriti[sz]e|priorities|what should i (?:do|work on)|what(?:'?s| is) (?:next|first)|what first|focus|plan my day)\b/i.test(t)) return "prioritise";
   if (/^(?:delivered|deliveries|delivery(?:\s+count)?|invoice(?:\s+summary)?|monthly\s+(?:count|summary)|what\s+(?:did|have)\s+i\s+(?:deliver|done|complete|finish))/i.test(t)) return "delivery";
   if (/^plan\b/i.test(t)) return "plan_goal";
+  if (/^hand(?:\s*off)?\b/i.test(t)) return "hand_off";
   if (/^(?:list|show|open tasks|tasks|what'?s open|what is open)\b/i.test(t)) return "list_open";
   if (/^(?:add|new|todo|to-do|task)\b/i.test(t)) return "add_task";
   if (/^(?:done|mark|move|update|change|set|complete|finish(?:ed)?)\b/i.test(t)) return "update_task";
@@ -153,6 +163,8 @@ async function taskManagerEntryHandler(env: Env, state: WorkState, actionName: T
       return taskImport.handleImportTasksRequest(env, state, text);
     case "plan_goal":
       return goalPlan.handlePlanGoalRequest(env, state, text);
+    case "hand_off":
+      return taskWrites.handleHandOffRequest(env, state, text);
     default:
       throw new Error(`${actionName}: not a write action declared by the Task Manager Hat.`);
   }
@@ -170,6 +182,7 @@ const taskManagerHat: HatManifest<TaskManagerAction> = {
   awaitingHandlers: {
     task_edit: (env, state, text) => taskWrites.handleTaskEditReply(env, state, text),
     task_field: (env, state, text) => taskWrites.handleTaskFieldReply(env, state, text),
+    handoff_text: (env, state, text) => taskWrites.handleHandOffTextReply(env, state, text),
   },
   // Resolved at call time, like the handlers above.
   callbackHandlers: {
