@@ -76,6 +76,10 @@ export interface PendingHandOff {
   text: string;
   unit?: string;
   hat?: string;
+  /** Where the Task Manager suggests it goes: indexes into the Hat list, each with a reason. */
+  suggested?: { i: number; reason: string }[];
+  /** Martin asked to see every Hat. */
+  more?: boolean;
 }
 
 /** What a nudge button does to its task. */

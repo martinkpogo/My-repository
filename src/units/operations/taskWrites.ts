@@ -12,6 +12,7 @@ import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT
 import type { FormatQuestions, NudgeAct, NudgeItem, OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
 import { classifyOutboundText } from "../../ai/outboundGate";
 import { resolveAddressee } from "../../workspaceRouter";
+import { destinationsFrom, suggestDestinations, type Destination } from "./handOffRoute";
 import { classifyFormat, countLine, expandFormats, groupedPostLines, shortLabel, withoutExisting } from "./taskListFormat";
 
 /**
@@ -1133,8 +1134,11 @@ async function handleFormatTap(env: Env, state: WorkState, value: string, now: D
 
 // --- handing a task to another Hat in Workspace (Martin, 2026-12-10) -----------------------
 
-/** The Units a task may be handed to by name. Sales direct entry is paused, so only its Lead Generation Specialist is open. */
-const HAND_OFF_UNITS = ["Marketing", "Business Development", "Strategy", "Finance"] as const;
+/** Every Hat Workspace can start, from the Unit manifests (read at call time: the registry imports this module). */
+async function handOffDestinations(): Promise<Destination[]> {
+  const { findUnitManifest } = await import("../registry");
+  return destinationsFrom(Object.fromEntries(["Marketing", "Business Development", "Sales", "Strategy", "Finance"].map((u) => [u, findUnitManifest(u as never)])));
+}
 
 const HAND_OFF_WORDS: Record<string, string> = {
   EMAIL_DETECTED: "an email address",
@@ -1184,7 +1188,7 @@ export async function handleHandOffRequest(env: Env, state: WorkState, text: str
   const parsed = parseHandOff(text);
   if (parsed.n === undefined) return stop(env, state, 'Say which task by its number from "list", e.g. "hand 2 to Marketing". Nothing was started.');
   if (parsed.unknown) {
-    return stop(env, state, `I don't know a Unit or Hat called "${escapeTelegramMarkdown(parsed.unknown.slice(0, 40))}". Try Marketing, Business Development, Strategy or Finance. Nothing was started.`);
+    return stop(env, state, `I don't know a Unit or Hat called "${escapeTelegramMarkdown(parsed.unknown.slice(0, 40))}". Try a Unit (Marketing, Business Development, Strategy, Finance) or a Hat's name, or leave it out and I'll suggest one. Nothing was started.`);
   }
   if (parsed.unit === "Sales" && parsed.hat !== "Lead Generation Specialist") {
     return stop(env, state, "Sales direct entry is paused (only its Lead Generation Specialist can be started from here). Pick another Unit. Nothing was started.");
@@ -1217,6 +1221,11 @@ export async function handleHandOffRequest(env: Env, state: WorkState, text: str
     hat: parsed.hat,
   };
   void now;
+  // No Unit named: suggest where it should go (never from text that holds contact details or a company name).
+  const pending = operationsOf(state).handOff!;
+  if (!pending.unit && !handOffBlockReason(pending.text)) {
+    pending.suggested = await suggestDestinations(env, pending.text, await handOffDestinations());
+  }
   return sendHandOffCard(env, state);
 }
 
@@ -1225,8 +1234,17 @@ async function sendHandOffCard(env: Env, state: WorkState): Promise<WorkState> {
   const b = (label: string, value: string): InlineButton => ({ text: label, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:${value}` });
   state.stage = "awaiting_handoff_approval";
   if (!pending.unit) {
-    const rows = [HAND_OFF_UNITS.map((u, i) => b(u, `ho_u_${i}`)).slice(0, 2), HAND_OFF_UNITS.map((u, i) => b(u, `ho_u_${i}`)).slice(2), [b("❌ Cancel", "ho_no")]];
-    await say(env, state, `*Hand to whom?*\n\n${escapeTelegramMarkdown(shortLabel(pending.name))}\n\nPick the Unit. It will start in Workspace and choose its own Hat.`, rows);
+    const all = await handOffDestinations();
+    const suggested = pending.more ? [] : (pending.suggested ?? []).filter((s) => all[s.i]);
+    const title = escapeTelegramMarkdown(shortLabel(pending.name));
+    if (suggested.length) {
+      const lines = suggested.map((s, k) => `${k + 1}. ${escapeTelegramMarkdown(all[s.i]!.unit)} — ${escapeTelegramMarkdown(all[s.i]!.hat)}: ${escapeTelegramMarkdown(s.reason)}`);
+      const rows = [...suggested.map((s) => [b(`${all[s.i]!.hat}`, `ho_d_${s.i}`)]), [b("Other…", "ho_more"), b("❌ Cancel", "ho_no")]];
+      await say(env, state, `*Who should pick this up?*\n\n${title}\n\nSuggested:\n${lines.join("\n")}\n\nNothing starts until you choose and approve the text.`, rows);
+      return state;
+    }
+    const rows = [...all.map((d, i) => [b(`${d.unit} — ${d.hat}`, `ho_d_${i}`)]), [b("❌ Cancel", "ho_no")]];
+    await say(env, state, `*Who should pick this up?*\n\n${title}\n\n${pending.more ? "" : "I couldn't tell which Hat fits. "}Pick one; nothing starts until you approve the text.`, rows);
     return state;
   }
   const where = pending.hat ? `${pending.unit} — ${pending.hat}` : pending.unit;
@@ -1256,6 +1274,7 @@ export async function handleHandOffTextReply(env: Env, state: WorkState, text: s
     return state;
   }
   pending.text = clean;
+  if (!pending.unit && !handOffBlockReason(clean)) pending.suggested = await suggestDestinations(env, clean, await handOffDestinations());
   return sendHandOffCard(env, state);
 }
 
@@ -1278,12 +1297,16 @@ async function handleHandOffTap(env: Env, state: WorkState, value: string, now: 
     await say(env, state, "Send the text the way you want it sent. Nothing was started.");
     return state;
   }
-  const picked = value.match(/^ho_u_(\d)$/);
+  if (value === "ho_more") {
+    pending.more = true;
+    return sendHandOffCard(env, state);
+  }
+  const picked = value.match(/^ho_d_(\d{1,2})$/);
   if (picked) {
-    const unit = HAND_OFF_UNITS[Number(picked[1])];
-    if (!unit) return state;
-    pending.unit = unit;
-    pending.hat = undefined;
+    const destination = (await handOffDestinations())[Number(picked[1])];
+    if (!destination) return state;
+    pending.unit = destination.unit;
+    pending.hat = destination.hat;
     return sendHandOffCard(env, state);
   }
   if (value !== "ho_go" || !pending.unit || handOffBlockReason(pending.text)) {
