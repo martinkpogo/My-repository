@@ -29,7 +29,7 @@ import type { TaskDraft } from "./operationsState";
  * business_sensitive / TOKEN_SAFE_RUNTIME (Martin, 2026-12-08); the intake
  * classification task is never called and stays unclassified (fail closed).
  */
-type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks";
+type TaskManagerAction = "list_open" | "add_task" | "update_task" | "import_tasks" | "prioritise";
 
 /**
  * Each Action applies when the request names it (`requested_action`). In the
@@ -52,6 +52,15 @@ const taskManagerActions: ActionDefinition<TaskManagerAction>[] = [
     applicability: named("list_open"),
     description:
       "List Martin's open tasks from the Tasks database, grouped Overdue / Due today / Next 7 days / Later / No due date. Read-only: writes nothing and calls no AI provider.",
+  },
+  {
+    name: "prioritise",
+    responsibility: "task_management",
+    consequence: "read",
+    requiresApproval: false,
+    applicability: named("prioritise"),
+    description:
+      "Suggest what Martin should do first: his open tasks in order, each with a short reason (overdue, due soon, priority). Read-only: changes nothing.",
   },
   {
     name: "add_task",
@@ -87,6 +96,7 @@ export function taskCommandFor(text: string): TaskManagerAction | undefined {
   const t = text.trim();
   // A Google Sheet or Doc link means "tasks from this file", whatever words come with it.
   if (/https?:\/\/docs\.google\.com\/(?:spreadsheets|document)\/d\//i.test(t)) return "import_tasks";
+  if (/^(?:prioriti[sz]e|priorities|what should i (?:do|work on)|what(?:'?s| is) (?:next|first)|what first|focus|plan my day)\b/i.test(t)) return "prioritise";
   if (/^(?:list|show|open tasks|tasks|what'?s open|what is open)\b/i.test(t)) return "list_open";
   if (/^(?:add|new|todo|to-do|task)\b/i.test(t)) return "add_task";
   if (/^(?:done|mark|move|update|change|set|complete|finish(?:ed)?)\b/i.test(t)) return "update_task";
@@ -95,13 +105,15 @@ export function taskCommandFor(text: string): TaskManagerAction | undefined {
 
 /** Shown when no command word matched and the AI could not say which Action a message needs. */
 export const TASK_COMMAND_HINT =
-  'Start your message with one of: "add …" (new task), "done …" / "move … to Friday" (change a task), or "list" (open tasks). Or send a Google Sheet or Doc link to add tasks from it.';
+  'Start your message with one of: "add …" (new task), "done …" / "move … to Friday" (change a task), "list" (open tasks) or "what should I do first?". Or send a Google Sheet or Doc link to add tasks from it.';
 
 async function taskManagerReadHandler(env: Env, actionName: TaskManagerAction, _text: string): Promise<string> {
   switch (actionName) {
     case "list_open":
       // Resolved at call time: taskManager.ts may still be loading when this module is evaluated.
       return taskManager.listOpenTasks(env);
+    case "prioritise":
+      return taskManager.prioritiseTasks(env);
     default:
       throw new Error(`${String(actionName)}: not a read action declared by the Task Manager Hat.`);
   }
