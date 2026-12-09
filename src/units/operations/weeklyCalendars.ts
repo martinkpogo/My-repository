@@ -97,6 +97,7 @@ export function asPreparationTask(post: TaskDraft, dueFriday: string): TaskDraft
     category: post.category,
     priority: post.priority,
     postDate: post.due,
+    ...(post.format ? { format: post.format } : {}),
   };
 }
 
@@ -176,8 +177,10 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
 
   let fresh: TaskDraft[];
   let leftOut = 0;
+  let existing: { name: string }[] = [];
   try {
-    ({ fresh, leftOut } = withoutExisting(found, await existingTasksIn(env, covered)));
+    existing = await existingTasksIn(env, covered);
+    ({ fresh, leftOut } = withoutExisting(found, existing));
   } catch (err) {
     console.error("Weekly calendars: Tasks could not be read for duplicates", err);
     await say("⚠️ Sunday calendar check: I couldn't read the Tasks database to leave out posts you already have, so I haven't offered anything. Send a calendar link with \"next 14 days\" to add them by hand.");
@@ -203,7 +206,7 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
     const stub = getSessionStub(env, workId);
     await stub.init(workId, chatId, "Operations", TASK_MANAGER_HAT_NAME, threadId, { actionName: "import_tasks" });
     await setActiveWorkId(env, chatId, threadId, workId);
-    const offered = await stub.runUnitOperation("Operations", OFFER_WEEKLY_TASKS, { items: taken, intro });
+    const offered = await stub.runUnitOperation("Operations", OFFER_WEEKLY_TASKS, { items: taken, intro, existing });
     if (offered !== true) throw new Error("the offer did not complete");
   } catch (err) {
     console.error("Weekly calendars: the offer could not be sent", err);

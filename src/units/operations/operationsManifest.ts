@@ -157,8 +157,8 @@ export const operationsManifest: UnitManifest = {
   operations: {
     /** The Sunday offer of next week's calendar posts (weeklyCalendars.ts), run on the Work created for it. */
     [OFFER_WEEKLY_TASKS]: {
-      run: async (env, state, input: { items: TaskDraft[]; intro: string }) => ({
-        state: await taskWrites.offerWeeklyTasks(env, state, input.items, input.intro),
+      run: async (env, state, input: { items: TaskDraft[]; intro: string; existing?: { name: string }[] }) => ({
+        state: await taskWrites.offerWeeklyTasks(env, state, input.items, input.intro, input.existing),
         result: true,
       }),
       failed: false,

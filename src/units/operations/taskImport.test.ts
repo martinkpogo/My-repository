@@ -481,3 +481,82 @@ test("Task Manager S3e: when every post is already in Tasks, it says so and adds
   assert.match(log.sends.at(-1)!.text, /All 2 posts for this week in that file are already in Tasks/);
   assert.strictEqual(taskWrites(log).length, 0);
 });
+
+// --- Static / Video split (Martin, 2026-12-09) ------------------------------------
+
+import { classifyFormat, expandFormats, splitName } from "./taskListFormat";
+
+test("Task Manager S3f: formats from Martin's calendar -- clear ones are one kind, a '/' with both kinds asks", () => {
+  assert.strictEqual(classifyFormat("Reveal Reel"), "video");
+  assert.strictEqual(classifyFormat("Launch Carousel"), "static");
+  assert.strictEqual(classifyFormat("Celebration Graphic"), "static");
+  assert.strictEqual(classifyFormat("Tutorial carousel"), "static");
+  assert.strictEqual(classifyFormat("News Reporter Skit"), "video");
+  assert.strictEqual(classifyFormat("Graphic / Reel"), "ask");
+  assert.strictEqual(classifyFormat("Reel / Carousel"), "ask");
+  assert.strictEqual(classifyFormat("Story graphic / short reel"), "ask");
+  assert.strictEqual(classifyFormat("Live Teaser / Short Interview Clip"), "video", "both sides are video");
+  assert.strictEqual(classifyFormat("Beautiful food shot / Reel"), "ask", "a '/' it can't fully read is asked, not guessed");
+  assert.strictEqual(classifyFormat("Community Call-Out"), undefined, "unknown: stays one task");
+  assert.strictEqual(classifyFormat(undefined), undefined);
+});
+
+test("Task Manager S3f: split names keep the platform in front", () => {
+  assert.strictEqual(splitName("META: Farm to bowl", "Video"), "META: Video — Farm to bowl");
+  assert.strictEqual(splitName("Farm to bowl", "Static"), "Static — Farm to bowl");
+  assert.deepStrictEqual(
+    expandFormats([
+      { name: "META: A", format: "Reel" },
+      { name: "META: B", format: "Graphic / Reel", formatChoice: "both" },
+      { name: "META: C", format: "Call-out" },
+    ]).map((t) => t.name),
+    ["META: Video — A", "META: Static — B", "META: Video — B", "META: C"],
+  );
+});
+
+const FORMAT_CAL = [
+  ["Date", "Category", "Content Concept", "Format"],
+  ["09/12/2026", "Brand", "Social impact mission", "Story graphic / short reel"],
+  ["10/12/2026", "Brand", "Consistency hack", "Tutorial carousel"],
+  ["11/12/2026", "Brand", "Morning rush skit", "Reel / Carousel"],
+];
+
+test("Task Manager S3f: unclear formats are asked one at a time first; Both makes two tasks; then the list is offered", async (t) => {
+  const log = mockFetch(t, spreadsheet({ META: FORMAT_CAL, TikTok: [["Date", "Content Concept"], ["12/12/2026", "Q&A clip"]] }));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this week`, NOW);
+  let q = log.sends.at(-1)!;
+  assert.match(q.text, /🎞 \*Format check\* \(1 of 2\)\n\nMETA · Social impact mission · Wed, 9 Dec 2026\nThe calendar says "Story graphic \/ short reel"\. Which is it\?/);
+  assert.deepStrictEqual(buttonsOf(q), ["taskcard:w1:fmt_static", "taskcard:w1:fmt_video", "taskcard:w1:fmt_both", "taskcard:w1:fmt_cancel"]);
+  state = await tap(state, "fmt_both");
+  q = log.sends.at(-1)!;
+  assert.match(q.text, /Format check\* \(2 of 2\)\n\nMETA · Morning rush skit/);
+  state = await tap(state, "fmt_video");
+  const intro = log.sends.find((m) => m.text.includes("📅"))!;
+  assert.match(intro.text, /5 new posts/);
+  assert.match(
+    intro.text,
+    /\*Wed 9 Dec\*\n• META · Static — Social impact mission\n• META · Video — Social impact mission\n\n\*Thu 10 Dec\*\n• META · Static — Consistency hack\n\n\*Fri 11 Dec\*\n• META · Video — Morning rush skit\n\n\*Sat 12 Dec\*\n• TikTok · Q&A clip/,
+  );
+  assert.strictEqual(state.operations?.guide?.draft.name, "META: Static — Social impact mission");
+  assert.strictEqual(taskWrites(log).length, 0, "nothing written");
+});
+
+test("Task Manager S3f: ❌ on a format question cancels the import, writing nothing", async (t) => {
+  const log = mockFetch(t, spreadsheet({ META: FORMAT_CAL }));
+  let state = await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this week`, NOW);
+  state = await tap(state, "fmt_cancel");
+  assert.strictEqual(state.stage, "cancelled");
+  assert.match(log.sends.at(-1)!.text, /Cancelled\. Nothing was added\./);
+  assert.strictEqual(taskWrites(log).length, 0);
+});
+
+test("Task Manager S3f: split tasks already in Tasks are left out, and the post isn't asked about again", async (t) => {
+  // One tab, so no "META:" prefix on the names.
+  const already = ["Static — Social impact mission", "Video — Social impact mission"].map((name) => ({
+    id: name,
+    properties: { "Task name": { title: [{ plain_text: name }] } },
+  }));
+  const log = mockFetch(t, spreadsheet({ META: FORMAT_CAL }), already);
+  await handleImportTasksRequest(fakeEnv(), workState(), `${SHEET_LINK} this week`, NOW);
+  assert.match(log.sends.at(-1)!.text, /Format check\* \(1 of 1\)\n\nMorning rush skit/, "only the post not yet in Tasks is asked about");
+});
