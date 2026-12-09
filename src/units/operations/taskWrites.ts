@@ -666,10 +666,25 @@ async function changeByNumbers(env: Env, state: WorkState, numbers: number[], ch
     "",
     "Nothing is changed until you tap ✅ Save.",
   ].join("\n");
+  return sendManyCard(env, state, items, changes, message, `✅ Save ${items.length}`, "❌ Cancel");
+}
+
+type ManyItems = NonNullable<OperationsWorkState["pendingMany"]>["items"];
+
+/** Stages one change for several tasks and sends its card (✅ / ❌ → handleManyTap). Writes nothing. */
+async function sendManyCard(
+  env: Env,
+  state: WorkState,
+  items: ManyItems,
+  changes: { status?: string; due?: string; priority?: string },
+  message: string,
+  okLabel: string,
+  noLabel: string,
+): Promise<WorkState> {
   const buttons: InlineButton[][] = [
     [
-      { text: `✅ Save ${items.length}`, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:manyok` },
-      { text: "❌ Cancel", callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:manyno` },
+      { text: okLabel, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:manyok` },
+      { text: noLabel, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:manyno` },
     ],
   ];
   operationsOf(state).pendingMany = { items, changes };
@@ -677,6 +692,17 @@ async function changeByNumbers(env: Env, state: WorkState, numbers: number[], ch
   state.pendingActionSummary = { label: `Change ${items.length} tasks`, message, buttons, createdAt: new Date().toISOString() };
   await say(env, state, message, buttons);
   return state;
+}
+
+/**
+ * The evening Drive check's offer (Martin, 2026-12-09): open tasks whose
+ * post-date folder in Drive now holds finished files, on one card -- ✅ Mark
+ * N done or ❌ Not now. Called through the Operations manifest's
+ * `offerDoneTasks` operation on a Work created by doneCheck.ts. Writes nothing.
+ */
+export async function offerDoneTasks(env: Env, state: WorkState, items: ManyItems, message: string): Promise<WorkState> {
+  if (items.length === 0) throw new Error("offerDoneTasks: nothing to offer");
+  return sendManyCard(env, state, items, { status: "Done" }, message, `✅ Mark ${items.length} done`, "❌ Not now");
 }
 
 /** ✅ / ❌ on a several-tasks card: each task is re-read, changed only if nobody changed it since, and read back. */
