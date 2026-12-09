@@ -286,3 +286,17 @@ test("Task Manager weekly: without the list configured nothing runs", async (t) 
   await maybeRunWeeklyCalendarCheck(fakeEnv({ TASK_CALENDARS_DATA_SOURCE_ID: undefined }).env, SUNDAY_EVENING);
   assert.strictEqual(log.urls.length, 0);
 });
+
+test("Task Manager weekly: an unclear format is asked before the Sunday list; the answer splits the post", async (t) => {
+  const sheet = [["Date", "Content Concept", "Format"], ["21 Dec 2026", "Morning routine", "Graphic / Reel"], ["23 Dec 2026", "FAQ", "Tutorial carousel"]];
+  const log = mockFetch(t, { sheet });
+  const { env, works } = fakeEnv();
+  await maybeRunWeeklyCalendarCheck(env, SUNDAY_EVENING);
+  assert.match(log.sends.at(-1)!.text, /🎞 \*Format check\* \(1 of 1\)\n\nMorning routine · Mon, 21 Dec 2026/);
+  let work = [...works.values()][0]!;
+  work = await handleTaskCardTap(env, work, false, "fmt_both");
+  const list = log.sends.at(-1)!.text;
+  assert.match(list, /Save all 3 tasks\?/);
+  assert.match(list, /\*Mon 21 Dec\*\n• Static — Morning routine\n• Video — Morning routine\n\n\*Wed 23 Dec\*\n• Static — FAQ/);
+  assert.strictEqual(taskWrites(log).length, 0);
+});

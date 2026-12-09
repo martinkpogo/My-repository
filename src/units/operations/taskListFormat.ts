@@ -70,7 +70,14 @@ export function withoutExisting(items: TaskDraft[], existing: { name: string }[]
   let leftOut = 0;
   for (const item of items) {
     const key = normalise(item.name ?? "");
-    if (seen.has(key)) {
+    // A post already split into Static/Video tasks counts as there when every task it would become is there.
+    const kind = item.formatChoice ?? (item.format !== undefined ? classifyFormat(item.format) : undefined);
+    const wanted =
+      kind === "static" ? [splitName(item.name ?? "", "Static")]
+      : kind === "video" ? [splitName(item.name ?? "", "Video")]
+      : kind === "both" || kind === "ask" ? [splitName(item.name ?? "", "Static"), splitName(item.name ?? "", "Video")]
+      : [];
+    if (seen.has(key) || (wanted.length > 0 && wanted.every((name) => seen.has(normalise(name))))) {
       leftOut += 1;
       continue;
     }
@@ -78,4 +85,49 @@ export function withoutExisting(items: TaskDraft[], existing: { name: string }[]
     fresh.push(item);
   }
   return { fresh, leftOut };
+}
+
+// --- Static / Video (Martin, 2026-12-09) ----------------------------------------
+
+export type FormatKind = "static" | "video" | "both";
+
+const VIDEO_WORDS = /\b(reels?|videos?|skits?|clips?|montage|vlogs?|live|interview|shorts?|animation|transition|tiktok)\b/i;
+const STATIC_WORDS = /\b(carousels?|graphics?|static|images?|photos?|posters?|flyers?|infographics?|banners?|stills?)\b/i;
+
+function kindOf(part: string): "static" | "video" | undefined {
+  const video = VIDEO_WORDS.test(part);
+  const still = STATIC_WORDS.test(part);
+  return video && !still ? "video" : still && !video ? "static" : undefined;
+}
+
+/**
+ * What a calendar Format cell asks for: "video" ("Reveal Reel"), "static"
+ * ("Launch Carousel"), "ask" when a "/" offers both kinds ("Graphic / Reel"),
+ * undefined when it can't tell (the post stays one task). Pure.
+ */
+export function classifyFormat(format: string | undefined): FormatKind | "ask" | undefined {
+  if (!format?.trim()) return undefined;
+  const parts = format.split("/").map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return kindOf(format);
+  // A "/" asks (Martin, 2026-12-09) -- unless every side is clearly the same kind.
+  const kinds = parts.map(kindOf);
+  return kinds.every((k) => k !== undefined && k === kinds[0]) ? kinds[0] : "ask";
+}
+
+/** "META: Farm to bowl" -> "META: Video — Farm to bowl". Pure. */
+export function splitName(name: string, kind: "Static" | "Video"): string {
+  const m = name.match(/^([^:]{1,20}):\s*(.+)$/);
+  return m ? `${m[1]!.trim()}: ${kind} — ${m[2]!.trim()}` : `${kind} — ${name.trim()}`;
+}
+
+/** Each post as its Static and/or Video task(s), by its format or Martin's answer; format details dropped. Pure. */
+export function expandFormats(items: TaskDraft[]): TaskDraft[] {
+  return items.flatMap((item) => {
+    const { format, formatChoice, ...task } = item;
+    const kind = formatChoice ?? classifyFormat(format);
+    if (kind === "static") return [{ ...task, name: splitName(task.name ?? "", "Static") }];
+    if (kind === "video") return [{ ...task, name: splitName(task.name ?? "", "Video") }];
+    if (kind === "both") return [{ ...task, name: splitName(task.name ?? "", "Static") }, { ...task, name: splitName(task.name ?? "", "Video") }];
+    return [task];
+  });
 }

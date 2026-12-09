@@ -16,6 +16,10 @@ export interface TaskDraft {
   notes?: string;
   /** For a post from a calendar: the day it goes out, when that differs from the due date (the Sunday check's Friday). Never saved. */
   postDate?: string;
+  /** For a post from a calendar: its Format cell (e.g. "Reel / Carousel"). Never saved. */
+  format?: string;
+  /** Martin's answer when the format was unclear ("Reel / Carousel"). Never saved. */
+  formatChoice?: "static" | "video" | "both";
 }
 
 /** A task draft waiting for Martin's ✅ on its card. Nothing is written to Notion until he approves it. */
@@ -54,10 +58,20 @@ export interface TaskImportQueue {
   sameForAll: { fields: TaskField[]; values: TaskDraft };
 }
 
+/** Calendar posts waiting for Martin to say Static, Video or Both before they are offered. */
+export interface FormatQuestions {
+  items: TaskDraft[];
+  /** What happens once every unclear format is answered. */
+  next: { kind: "import"; title?: string; label: string; leftOut: number; more: string } | { kind: "weekly"; intro: string };
+  /** Task names already in Tasks, to leave out once the posts are split into Static/Video tasks. */
+  existing?: { name: string }[];
+}
+
 export interface OperationsWorkState {
   pendingTask?: PendingTask;
   guide?: TaskGuide;
   importQueue?: TaskImportQueue;
+  formatQuestions?: FormatQuestions;
   /** One change to several tasks picked by their list numbers ("done 1 3 4"), waiting for ✅. */
   pendingMany?: {
     items: { n: number; pageId: string; name: string; before: { status: string; due?: string; priority?: string } }[];

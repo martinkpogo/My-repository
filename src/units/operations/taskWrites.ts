@@ -9,8 +9,8 @@ import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { LIST_NUMBERS_KEY, localDate, taskTimeZone, toOpenTask, type ListedTask } from "./taskManager";
 import { kvGet } from "../../kvStore";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
-import type { OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
-import { groupedPostLines, shortLabel } from "./taskListFormat";
+import type { FormatQuestions, OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
+import { classifyFormat, countLine, expandFormats, groupedPostLines, shortLabel, withoutExisting } from "./taskListFormat";
 
 /**
  * Task Manager, Stage 2 (Martin, 2026-12-08): add a task and change a task,
@@ -801,6 +801,7 @@ function readBackDifferences(page: NotionPage, pending: PendingTask): string[] {
  * the Tasks database. The staged draft is consumed first, so a second tap is a no-op.
  */
 export async function handleTaskCardTap(env: Env, state: WorkState, approved: boolean, value?: string, now: Date = new Date()): Promise<WorkState> {
+  if (value && value.startsWith("fmt_")) return handleFormatTap(env, state, value, now);
   if (value === "manyok" || value === "manyno") return handleManyTap(env, state, value === "manyok");
   if (value === "saveall" || value === "bulkok" || value === "bulkback") return handleBulkTap(env, state, value, now);
   if (value && value !== "approve" && value !== "reject" && value !== "edit") return handleGuideTap(env, state, value, now);
@@ -1002,8 +1003,19 @@ async function sendBulkList(env: Env, state: WorkState, pending: PendingTask & {
  * Called through the Operations manifest's `offerWeeklyTasks` operation on a
  * Work created by weeklyCalendars.ts. Writes nothing.
  */
-export async function offerWeeklyTasks(env: Env, state: WorkState, items: TaskDraft[], intro: string): Promise<WorkState> {
+export async function offerWeeklyTasks(env: Env, state: WorkState, items: TaskDraft[], intro: string, existing: { name: string }[] = []): Promise<WorkState> {
+  // Unclear formats are asked first (Martin, 2026-12-09); posts are then split into Static/Video tasks.
+  if (items.some(needsFormatAnswer)) return askNextFormat(env, state, { items, next: { kind: "weekly", intro } }, existing);
+  return offerExpanded(env, state, withoutExisting(expandFormats(items), existing).fresh, intro);
+}
+
+async function offerExpanded(env: Env, state: WorkState, items: TaskDraft[], intro: string): Promise<WorkState> {
   const ops = operationsOf(state);
+  if (items.length === 0) {
+    state.stage = "complete";
+    await say(env, state, `${intro}\n\nEverything here is already in Tasks. Nothing new to add.`);
+    return state;
+  }
   const [first, ...rest] = items;
   if (!first?.name) throw new Error("offerWeeklyTasks: no tasks to offer");
   // Priority, category and comments are settled for every task (from the calendar, comments none),
@@ -1013,6 +1025,105 @@ export async function offerWeeklyTasks(env: Env, state: WorkState, items: TaskDr
   ops.guide = { draft: { ...first }, asked: [...FIELD_ORDER] };
   note(state, intro);
   return sendBulkList(env, state, ops.pendingTask, ops.importQueue, "⏭ Go through them", true);
+}
+
+// --- Static / Video format questions (Martin, 2026-12-09) ----------------------------
+
+function needsFormatAnswer(item: TaskDraft): boolean {
+  return !item.formatChoice && classifyFormat(item.format) === "ask";
+}
+
+/**
+ * The import from a link, format-aware: asks about unclear formats first,
+ * then splits the posts into Static/Video tasks, leaves out any already in
+ * Tasks, and starts the usual one-at-a-time import. Writes nothing.
+ */
+export async function startImportWithFormats(
+  env: Env,
+  state: WorkState,
+  items: TaskDraft[],
+  next: { kind: "import"; title?: string; label: string; leftOut: number; more: string },
+  existing: { name: string }[],
+  now: Date = new Date(),
+): Promise<WorkState> {
+  if (items.some(needsFormatAnswer)) return askNextFormat(env, state, { items, next }, existing);
+  return finishImport(env, state, items, next, existing, now);
+}
+
+async function finishImport(
+  env: Env,
+  state: WorkState,
+  items: TaskDraft[],
+  next: { kind: "import"; title?: string; label: string; leftOut: number; more: string },
+  existing: { name: string }[],
+  now: Date,
+): Promise<WorkState> {
+  const split = withoutExisting(expandFormats(items), existing);
+  const leftOut = next.leftOut + split.leftOut;
+  if (split.fresh.length === 0) {
+    state.stage = "cancelled";
+    await say(env, state, "Everything in that file for the period is already in Tasks. Nothing new to add.");
+    return state;
+  }
+  const intro = [
+    `📅 *${escapeTelegramMarkdown(next.title ?? "Calendar")}* — ${next.label}`,
+    `${countLine(split.fresh.length, leftOut)}${next.more}`,
+    "",
+    ...groupedPostLines(split.fresh),
+    "",
+    'I\'ll go through them one at a time — or set priority/category "for all" and ⏩ Save all.',
+  ].join("\n");
+  return startTaskImport(env, state, split.fresh, intro, now);
+}
+
+async function askNextFormat(env: Env, state: WorkState, questions: FormatQuestions, existing: { name: string }[]): Promise<WorkState> {
+  const ops = operationsOf(state);
+  ops.formatQuestions = { ...questions, existing };
+  const unclear = questions.items.filter((i) => classifyFormat(i.format) === "ask");
+  const index = questions.items.findIndex(needsFormatAnswer);
+  const item = questions.items[index]!;
+  const position = unclear.indexOf(item) + 1;
+  const date = item.postDate ?? item.due;
+  const b = (text: string, value: string): InlineButton => ({ text, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:${value}` });
+  state.stage = "awaiting_format_answer";
+  await say(
+    env,
+    state,
+    [
+      `🎞 *Format check* (${position} of ${unclear.length})`,
+      "",
+      `${escapeTelegramMarkdown(shortLabel(item.name ?? ""))}${date ? ` · ${formatDate(date)}` : ""}`,
+      `The calendar says "${escapeTelegramMarkdown(item.format ?? "")}". Which is it?`,
+    ].join("\n"),
+    [[b("🖼 Static", "fmt_static"), b("🎬 Video", "fmt_video"), b("Both", "fmt_both")], [b("❌ Cancel", "fmt_cancel")]],
+  );
+  return state;
+}
+
+/** 🖼 / 🎬 / Both on a format question: record it, then ask the next one or carry on. Writes nothing. */
+async function handleFormatTap(env: Env, state: WorkState, value: string, now: Date): Promise<WorkState> {
+  const ops = operationsOf(state);
+  const questions = ops.formatQuestions;
+  if (!questions) {
+    await say(env, state, "That question has already been answered. Nothing was changed.");
+    return state;
+  }
+  const existing = questions.existing ?? [];
+  if (value === "fmt_cancel") {
+    ops.formatQuestions = undefined;
+    state.stage = "cancelled";
+    await say(env, state, "Cancelled. Nothing was added.");
+    return state;
+  }
+  const choice = ({ fmt_static: "static", fmt_video: "video", fmt_both: "both" } as const)[value as "fmt_static"];
+  const index = questions.items.findIndex(needsFormatAnswer);
+  if (!choice || index < 0) return state;
+  questions.items[index] = { ...questions.items[index]!, formatChoice: choice };
+  if (questions.items.some(needsFormatAnswer)) return askNextFormat(env, state, questions, existing);
+  ops.formatQuestions = undefined;
+  return questions.next.kind === "import"
+    ? finishImport(env, state, questions.items, questions.next, existing, now)
+    : offerExpanded(env, state, withoutExisting(expandFormats(questions.items), existing).fresh, questions.next.intro);
 }
 
 /** The remaining imported tasks as they would be saved: each with the "for all" answers filled in. */

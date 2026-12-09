@@ -4,12 +4,11 @@ import { getGovernance } from "../../governance";
 import { extractDocText, getValidGoogleAccessToken, listAuthorizedGoogleAccounts } from "../../googleOAuth";
 import { parseGoogleFileLink } from "../../handoffSources";
 import { sendHatMessage, type HatMessageTarget } from "../../telegram";
-import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { localDate, taskTimeZone } from "./taskManager";
 import { TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
-import { parseDue, startTaskImport } from "./taskWrites";
+import { parseDue, startImportWithFormats } from "./taskWrites";
 import type { TaskDraft } from "./operationsState";
-import { countLine, groupedPostLines, withoutExisting } from "./taskListFormat";
+import { withoutExisting } from "./taskListFormat";
 import { workSessionContext } from "../../access";
 import { plainText, queryDataSource } from "../../notion";
 
@@ -112,6 +111,7 @@ export function parseImportWindow(text: string, today: string): ImportWindow {
 const DATE_HEADER = /\b(date|day|when|due|publish|posting|schedule|deadline)\b/i;
 const TITLE_HEADER = /\b(title|post|content|topic|caption|task|idea|description|theme|copy|subject|headline|activity)\b/i;
 const PLATFORM_HEADER = /\b(platform|channel|network|social)\b/i;
+const FORMAT_HEADER = /\b(format|content type|asset type|deliverable)\b/i;
 
 function clean(text: string): string {
   return text.replace(/\s+/g, " ").trim();
@@ -143,10 +143,11 @@ export function tasksFromSheetRows(rows: string[][], today: string): TaskDraft[]
     dateCol = dateCount(best) > 0 ? best : undefined;
   }
   const platformCol = columns.find((i) => i !== dateCol && PLATFORM_HEADER.test(header[i] ?? ""));
-  let titleCol = columns.find((i) => i !== dateCol && i !== platformCol && TITLE_HEADER.test(header[i] ?? ""));
+  const formatCol = columns.find((i) => i !== dateCol && i !== platformCol && FORMAT_HEADER.test(header[i] ?? ""));
+  let titleCol = columns.find((i) => i !== dateCol && i !== platformCol && i !== formatCol && TITLE_HEADER.test(header[i] ?? ""));
   if (titleCol === undefined) {
     const textCount = (i: number) => body.filter((r) => clean(r[i] ?? "") && parseCellDate(r[i] ?? "", today) === undefined).length;
-    const candidates = columns.filter((i) => i !== dateCol && i !== platformCol);
+    const candidates = columns.filter((i) => i !== dateCol && i !== platformCol && i !== formatCol);
     titleCol = candidates.reduce<number | undefined>((a, b) => (a === undefined || textCount(b) > textCount(a) ? b : a), undefined);
   }
   if (titleCol === undefined) return [];
@@ -157,7 +158,8 @@ export function tasksFromSheetRows(rows: string[][], today: string): TaskDraft[]
     if (!title) continue;
     const platform = platformCol !== undefined ? clean(row[platformCol] ?? "") : "";
     const due = dateCol !== undefined ? parseCellDate(row[dateCol] ?? "", today) : undefined;
-    tasks.push({ name: shortName(platform ? `${platform}: ${title}` : title), due });
+    const format = formatCol !== undefined ? clean(row[formatCol] ?? "") : "";
+    tasks.push({ name: shortName(platform ? `${platform}: ${title}` : title), due, ...(format ? { format } : {}) });
   }
   return tasks;
 }
@@ -209,10 +211,10 @@ export function acceptAiImport(raw: AiImport | null): TaskDraft[] | null {
   const tasks: TaskDraft[] = [];
   for (const item of raw.tasks as unknown[]) {
     if (!item || typeof item !== "object") continue;
-    const { name, due } = item as { name?: unknown; due?: unknown };
+    const { name, due, format } = item as { name?: unknown; due?: unknown; format?: unknown };
     if (typeof name !== "string" || !clean(name) || clean(name).length > 200) continue;
     const iso = typeof due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(due) ? validIso(Number(due.slice(0, 4)), Number(due.slice(5, 7)), Number(due.slice(8, 10))) : undefined;
-    tasks.push({ name: shortName(name), due: iso });
+    tasks.push({ name: shortName(name), due: iso, ...(typeof format === "string" && clean(format) ? { format: clean(format).slice(0, 80) } : {}) });
   }
   return tasks.length > 0 ? tasks : null;
 }
@@ -313,15 +315,8 @@ export async function handleImportTasksRequest(env: Env, state: WorkState, text:
   }
   const taken = tasks.slice(0, MAX_IMPORTED_TASKS);
   const more = tasks.length > taken.length ? ` (taking the first ${taken.length} of ${tasks.length})` : "";
-  const intro = [
-    `📅 *${escapeTelegramMarkdown(read.title ?? "Calendar")}* — ${window.label}`,
-    `${countLine(taken.length, leftOut)}${more}`,
-    "",
-    ...groupedPostLines(taken),
-    "",
-    'I\'ll go through them one at a time — or set priority/category "for all" and ⏩ Save all.',
-  ].join("\n");
-  return startTaskImport(env, state, taken, intro, now);
+  // Unclear formats ("Reel / Carousel") are asked first; then the posts are split into Static/Video tasks and offered.
+  return startImportWithFormats(env, state, taken, { kind: "import", title: read.title, label: window.label, leftOut, more }, existing, now);
 }
 
 /**
@@ -371,8 +366,8 @@ export async function findTasksInLinkedFile(
         persona: [
           `You pick out the tasks in one of Martin's ${file.kind === "sheet" ? "spreadsheet calendars (rows are tab-separated)" : "documents"}.`,
           `Today is ${today}. He wants the tasks for ${window.label} (${window.from} to ${window.to}).`,
-          'Reply with JSON only: {"tasks": [{"name": string, "due": "YYYY-MM-DD" or null}]}.',
-          "One task per item to do (e.g. one per post in a content calendar; every tab counts). name: short, in the file's own words; start it with the platform, or the tab's name when the tab is a platform (e.g. \"TikTok: ...\"). due: the item's date if the file gives one. Do not invent items or dates.",
+          'Reply with JSON only: {"tasks": [{"name": string, "due": "YYYY-MM-DD" or null, "format": string or null}]}.',
+          "One task per item to do (e.g. one per post in a content calendar; every tab counts). name: short, in the file's own words; start it with the platform, or the tab's name when the tab is a platform (e.g. \"TikTok: ...\"). due: the item's date if the file gives one. format: the item's format exactly as the file writes it (e.g. \"Reel / Carousel\"), if it has one. Do not invent items, dates or formats.",
         ].join("\n"),
         situation: fileText.slice(0, MAX_AI_CHARS),
       },
