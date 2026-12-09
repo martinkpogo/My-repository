@@ -3,6 +3,7 @@ import { userLookupContext, AccessDeniedError } from "../../access";
 import { queryDataSource, plainText, NotionApiError, type NotionPage } from "../../notion";
 import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { generate } from "../../ai";
+import { shortLabel } from "./taskListFormat";
 
 /**
  * Operations / Task Management / Task Manager (Martin, 2026-12-08; Hat
@@ -86,33 +87,46 @@ function formatDue(isoDate: string): string {
   return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 }
 
-function line(task: OpenTask, showDue: boolean): string {
-  const bits = [escapeTelegramMarkdown(task.name)];
-  if (showDue && task.due) bits.push(`due ${formatDue(task.due)}`);
+/** The line under a task's title: its date (when the group doesn't already say it), priority and progress. */
+function details(task: OpenTask, showDue: boolean): string {
+  const bits: string[] = [];
+  if (showDue && task.due) bits.push(formatDue(task.due));
   if (task.priority) bits.push(task.priority);
   if (task.status === "In progress") bits.push("in progress");
-  return `• ${bits.join(" · ")}`;
+  return bits.join(" · ");
 }
 
 /**
- * Groups open tasks into Overdue / Due today / Next 7 days / Later / No due
- * date, each sorted by due date then priority. Pure, so it is tested directly.
+ * The open-tasks list (layout Martin chose, 2026-12-09): a coloured heading per
+ * group (🔴 Overdue / 🔴 Due today / 🟡 Next 7 days / ⚪ Later / ⚪ No due
+ * date), then numbered tasks -- "META · short title" on one line, its date
+ * and priority indented on the next -- with a blank line between tasks.
+ * Numbers run through the whole list. Each group is sorted by due date then
+ * priority. Pure, so it is tested directly.
  */
 export function formatOpenTasks(tasks: OpenTask[], today: string): string {
   const open = tasks.filter((t) => !(CLOSED_STATUSES as readonly string[]).includes(t.status)).sort(compareTasks);
   if (open.length === 0) return "No open tasks in the Tasks database.";
   const weekEnd = addDays(today, 7);
   const groups: { title: string; items: OpenTask[]; showDue: boolean }[] = [
-    { title: "Overdue", items: open.filter((t) => t.due !== undefined && t.due < today), showDue: true },
-    { title: "Due today", items: open.filter((t) => t.due === today), showDue: false },
-    { title: "Next 7 days", items: open.filter((t) => t.due !== undefined && t.due > today && t.due <= weekEnd), showDue: true },
-    { title: "Later", items: open.filter((t) => t.due !== undefined && t.due > weekEnd), showDue: true },
-    { title: "No due date", items: open.filter((t) => t.due === undefined), showDue: false },
+    { title: "🔴 Overdue", items: open.filter((t) => t.due !== undefined && t.due < today), showDue: true },
+    { title: "🔴 Due today", items: open.filter((t) => t.due === today), showDue: false },
+    { title: "🟡 Next 7 days", items: open.filter((t) => t.due !== undefined && t.due > today && t.due <= weekEnd), showDue: true },
+    { title: "⚪ Later", items: open.filter((t) => t.due !== undefined && t.due > weekEnd), showDue: true },
+    { title: "⚪ No due date", items: open.filter((t) => t.due === undefined), showDue: false },
   ];
+  let n = 0;
   const sections = groups
     .filter((g) => g.items.length > 0)
-    .map((g) => `*${g.title}* (${g.items.length})\n${g.items.map((t) => line(t, g.showDue)).join("\n")}`);
-  return `${open.length} open task${open.length === 1 ? "" : "s"}\n\n${sections.join("\n\n")}`;
+    .map((g) => {
+      const items = g.items.map((t) => {
+        n += 1;
+        const under = details(t, g.showDue);
+        return `${n}. ${escapeTelegramMarkdown(shortLabel(t.name))}${under ? `\n   ${under}` : ""}`;
+      });
+      return `${g.title}\n\n${items.join("\n\n")}`;
+    });
+  return `📋 ${open.length} open task${open.length === 1 ? "" : "s"}\n\n${sections.join("\n\n")}`;
 }
 
 /** Notion filter: every task whose Status is not a closed one. */

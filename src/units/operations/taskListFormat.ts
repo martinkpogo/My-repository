@@ -18,7 +18,13 @@ function dayHeading(isoDate: string): string {
 /** "META: Official Merry Christmas…" -> "META · Official Merry Christmas…", cut to SHORT_TITLE. Pure. */
 export function shortLabel(name: string): string {
   const m = name.match(/^([^:]{1,20}):\s*(.+)$/);
-  const cut = (text: string) => (text.length > SHORT_TITLE ? `${text.slice(0, SHORT_TITLE - 1).trimEnd()}…` : text);
+  // A long title's subtitle after a colon is dropped first ("…mission: caring for…" -> "…mission").
+  const cut = (text: string) => {
+    if (text.length <= SHORT_TITLE) return text;
+    const head = text.match(/^(.{15,}?):\s/)?.[1];
+    if (head && head.length <= SHORT_TITLE) return head;
+    return `${text.slice(0, SHORT_TITLE - 1).trimEnd()}…`;
+  };
   return m ? `${m[1]!.trim()} · ${cut(m[2]!.trim())}` : cut(name.trim());
 }
 
