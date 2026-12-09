@@ -36,7 +36,7 @@ const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "frida
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const PRIORITIES = ["High", "Medium", "Low"] as const;
 /** The Tasks database's Category options (Martin, 2026-12-08). */
-export const TASK_CATEGORIES = ["Africon", "Freelance", "Client work", "Admin & follow-up", "Personal"] as const;
+export const TASK_CATEGORIES = ["Africon", "Freelance", "Client work", "Admin & follow-up", "Personal", "ENIG"] as const;
 /** The order the guided add asks in. */
 const FIELD_ORDER: TaskField[] = ["name", "due", "priority", "category", "notes"];
 const COMMAND_WORD = /^\s*(?:add|new task|new|todo|to-do|task)\b[\s:,\-–—]*/i;
@@ -187,6 +187,7 @@ export function parseCategory(text: string): { category?: string; rest: string }
     [/\bclient(?:\s+work)?\b/i, "Client work"],
     [/\b(?:admin(?:\s*(?:&|and|\/)\s*follow[\s-]?up)?|follow[\s-]?up)\b/i, "Admin & follow-up"],
     [/\bpersonal\b/i, "Personal"],
+    [/\benig\b/i, "ENIG"],
   ];
   for (const [rule, category] of rules) {
     const m = text.match(rule);
@@ -369,7 +370,7 @@ function questionFor(field: TaskField, workId: string, forAll = false): { text: 
     priority: [[b("All: High", "pri_High_all"), b("All: Medium", "pri_Medium_all"), b("All: Low", "pri_Low_all")], [b("Skip for all", "pri_skip_all")]],
     category: [
       [b("All: Africon", "cat_0_all"), b("All: Freelance", "cat_1_all"), b("All: Client work", "cat_2_all")],
-      [b("All: Admin & follow-up", "cat_3_all"), b("All: Personal", "cat_4_all")],
+      [b("All: Admin & follow-up", "cat_3_all"), b("All: Personal", "cat_4_all"), b("All: ENIG", "cat_5_all")],
       [b("Skip for all", "cat_skip_all")],
     ],
     notes: [[b("Skip for all", "notes_skip_all")]],
@@ -394,7 +395,7 @@ function questionForOne(field: TaskField, workId: string, b: (text: string, valu
         text: "Which category?",
         buttons: [
           [b("Africon", "cat_0"), b("Freelance", "cat_1"), b("Client work", "cat_2")],
-          [b("Admin & follow-up", "cat_3"), b("Personal", "cat_4")],
+          [b("Admin & follow-up", "cat_3"), b("Personal", "cat_4"), b("ENIG", "cat_5")],
           [b("Skip", "cat_skip")],
           cancelRow(workId),
         ],
