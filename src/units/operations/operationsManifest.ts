@@ -6,7 +6,7 @@ import * as taskWrites from "./taskWrites";
 import * as taskImport from "./taskImport";
 import * as delivery from "./delivery";
 import * as goalPlan from "./goalPlan";
-import { OFFER_DONE_TASKS, OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import { OFFER_DONE_TASKS, OFFER_NUDGES, OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 import type { TaskDraft } from "./operationsState";
 
 /**
@@ -172,7 +172,11 @@ const taskManagerHat: HatManifest<TaskManagerAction> = {
     task_field: (env, state, text) => taskWrites.handleTaskFieldReply(env, state, text),
   },
   // Resolved at call time, like the handlers above.
-  callbackHandlers: { [TASK_CALLBACK_PREFIX]: (env, state, approved, value) => taskWrites.handleTaskCardTap(env, state, approved, value) },
+  callbackHandlers: {
+    [TASK_CALLBACK_PREFIX]: (env, state, approved, value) =>
+      // The "Plan outbound for next week" button of the Friday wrap-up starts the goal planner on this Work.
+      value === "gap_plan" ? goalPlan.handlePlanGoalRequest(env, state, "plan: outbound outreach for next week") : taskWrites.handleTaskCardTap(env, state, approved, value),
+  },
 };
 
 export const operationsManifest: UnitManifest = {
@@ -185,6 +189,14 @@ export const operationsManifest: UnitManifest = {
     [OFFER_WEEKLY_TASKS]: {
       run: async (env, state, input: { items: TaskDraft[]; intro: string; existing?: { name: string }[] }) => ({
         state: await taskWrites.offerWeeklyTasks(env, state, input.items, input.intro, input.existing),
+        result: true,
+      }),
+      failed: false,
+    },
+    /** The morning plan's and evening wrap-up's message with one-tap buttons (coach.ts), run on the Work created for it. */
+    [OFFER_NUDGES]: {
+      run: async (env, state, input: { text: string; items: Parameters<typeof taskWrites.offerNudges>[3]; gap?: boolean }) => ({
+        state: await taskWrites.offerNudges(env, state, input.text, input.items, input.gap),
         result: true,
       }),
       failed: false,

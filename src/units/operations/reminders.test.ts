@@ -1,25 +1,20 @@
 import test from "node:test";
 import assert from "node:assert";
 import type { Env } from "../../types";
-import { fridayNudgeText, maybeSendFridayNudge, maybeSendWeeklyReview, weeklyReviewText } from "./reminders";
+import { maybeSendWeeklyReview, weeklyReviewText } from "./reminders";
 import type { OpenTask } from "./taskManager";
 
-/** Task Manager reminders (Martin, 2026-12-09): Thursday nudge, Sunday review. */
+/** Task Manager reminders (Martin, 2026-12-09): the Sunday review. The Thursday nudge became part of the wrap-up (coach.test.ts). */
 
 const t = (name: string, due?: string): OpenTask => ({ name, status: "Not started", due });
 const TASKS_DS = "430cb004-e583-8142-820a-000bcf23eb55";
 
-test("Task Manager reminders: the nudge lists what is due tomorrow and still open, and says nothing when that is nothing", () => {
-  const text = fridayNudgeText([t("META: Reel", "2026-12-11"), t("TikTok: Skit", "2026-12-11"), t("Old", "2026-12-08"), t("Later", "2026-12-20")], "2026-12-10")!;
-  assert.match(text, /^⏰ \*Due tomorrow \(Fri 11 Dec\)\*: 2 still open\n\n• META · Reel\n• TikTok · Skit\n\nAlso overdue: 1/);
-  assert.strictEqual(fridayNudgeText([t("Later", "2026-12-20")], "2026-12-10"), undefined);
-});
-
 test("Task Manager reminders: the review shows done this week, still overdue, and what's coming", () => {
-  const text = weeklyReviewText([t("META: Nutrition carousel", "2026-12-14")], [t("Late", "2026-12-09"), t("Soon", "2026-12-16"), t("Far", "2026-12-30")], "2026-12-13");
+  const done = [{ ...t("META: Nutrition carousel", "2026-12-14"), category: "Freelance" }];
+  const text = weeklyReviewText(done, [t("Late", "2026-12-09"), t("Soon", "2026-12-16"), t("Far", "2026-12-30")], "2026-12-13", "Book two ENIG sessions.");
   assert.strictEqual(
     text,
-    "🗓 *Weekly review* — Mon 7 Dec – Sun 13 Dec\n\n✅ Done this week: 1\n• META · Nutrition carousel\n\n⚠️ Still overdue: 1\n• Late\n\n📅 Due in the next 7 days: 1",
+    "🗓 *Weekly review* — Mon 7 Dec – Sun 13 Dec\n\n✅ Done this week: 1\n• META · Nutrition carousel\n\n⚠️ Still overdue: 1\n• Late\n\n📅 Due in the next 7 days: 1\n\n🧮 Split: Freelance 1\n\n🎯 Book two ENIG sessions.",
   );
 });
 
@@ -69,19 +64,6 @@ function mock(tt: any, rows: { name: string; due?: string; status?: string }[]) 
   });
   return { sends, bodies };
 }
-
-test("Task Manager reminders: the nudge goes out Thursday from 18:00, once, to the Tasks topic", async (tt) => {
-  const { sends } = mock(tt, [{ name: "Reel", due: "2026-12-11" }]);
-  const { env: e } = env();
-  await maybeSendFridayNudge(e, new Date("2026-12-10T17:30:00Z"));
-  await maybeSendFridayNudge(e, new Date("2026-12-09T18:30:00Z"));
-  assert.strictEqual(sends.length, 0, "not before 18:00, not on Wednesday");
-  await maybeSendFridayNudge(e, new Date("2026-12-10T18:05:00Z"));
-  await maybeSendFridayNudge(e, new Date("2026-12-10T18:35:00Z"));
-  assert.strictEqual(sends.length, 1);
-  assert.strictEqual(sends[0].message_thread_id, 2456);
-  assert.match(sends[0].text, /Due tomorrow \(Fri 11 Dec\)/);
-});
 
 test("Task Manager reminders: the review goes out Sunday from 18:00, once, counting Done since Monday", async (tt) => {
   const { sends, bodies } = mock(tt, [{ name: "Carousel", due: "2026-12-11", status: "Done" }, { name: "Late", due: "2026-12-09" }]);

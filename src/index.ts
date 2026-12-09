@@ -48,7 +48,8 @@ import { maybeRunWeeklyCalendarCheck } from "./units/operations/weeklyCalendars"
 import { maybeRunDoneCheck } from "./units/operations/doneCheck";
 import { maybeOfferRecurring } from "./units/operations/recurring";
 import { maybeSendMonthlyDelivery } from "./units/operations/delivery";
-import { maybeSendFridayNudge, maybeSendWeeklyReview } from "./units/operations/reminders";
+import { maybeSendWeeklyReview } from "./units/operations/reminders";
+import { maybeSendMorningPlan, maybeSendWrapUp } from "./units/operations/coach";
 import { consumeEnigSuggestion, ENIG_SUGGEST_CALLBACK } from "./enigSuggestion";
 import { consumeRecordsOffer, ENIG_RECORDS_CALLBACK } from "./enigRecords";
 import { enigChatReply } from "./chat";
@@ -556,7 +557,11 @@ export default {
     // Task Manager reminders (Martin, 2026-12-09): the Sunday weekly review goes
     // out before the Sunday calendar check; the Friday-deadline nudge on Thursday.
     await maybeSendWeeklyReview(env).catch((err) => console.error("scheduled: weekly review failed", err));
-    await maybeSendFridayNudge(env).catch((err) => console.error("scheduled: Friday nudge failed", err));
+    // The accountability partner (Martin, 2026-12-10): 08:00 plan and 19:00 wrap-up,
+    // Monday to Saturday (src/units/operations/coach.ts). The wrap-up goes before the
+    // Drive check and the recurring offer so the day's messages read in order.
+    await maybeSendMorningPlan(env).catch((err) => console.error("scheduled: morning plan failed", err));
+    await maybeSendWrapUp(env).catch((err) => console.error("scheduled: wrap-up failed", err));
     await maybeRunWeeklyCalendarCheck(env).catch((err) => console.error("scheduled: weekly calendar check failed", err));
     // The Task Manager's evening Drive check (Martin, 2026-12-09): once a day
     // from 19:00, self-throttled (src/units/operations/doneCheck.ts). Offers

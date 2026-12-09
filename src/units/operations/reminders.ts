@@ -8,19 +8,17 @@ import { localDate, taskTimeZone, toOpenTask, type OpenTask } from "./taskManage
 import { shortLabel } from "./taskListFormat";
 import { localDayAndHour } from "./weeklyCalendars";
 import { TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import { categorySplit, coachingNote } from "./coach";
 
 /**
- * Two read-only messages in the Tasks topic (Martin, 2026-12-09), on the
- * existing cron, each claimed in KV so it goes out once:
- *   - Thursday from 18:00: the Friday-deadline nudge -- what's due tomorrow and
- *     still open (nothing is sent when that's nothing);
- *   - Sunday from 18:00: the weekly review -- done this week, still overdue,
- *     and coming up in the next 7 days. It goes out before the Sunday
- *     calendar check's list.
- * Neither changes a task.
+ * The Sunday weekly review (Martin, 2026-12-09), in the Tasks topic, on the
+ * existing cron, claimed in KV so it goes out once, before the Sunday calendar
+ * check's list: done this week, still overdue, coming up in the next 7 days,
+ * and (2026-12-10) the split by category and a coaching note. It changes no
+ * task. The Thursday Friday-deadline nudge was folded into the evening
+ * wrap-up (coach.ts), which lists what is due tomorrow every day.
  */
 
-export const NUDGE_HOUR = 18;
 export const REVIEW_HOUR = 18;
 
 function addDays(isoDate: string, days: number): string {
@@ -58,38 +56,8 @@ async function claim(env: Env, key: string, now: Date): Promise<boolean> {
   return true;
 }
 
-/** The Friday nudge's text, or undefined when nothing due tomorrow is open. Pure. */
-export function fridayNudgeText(open: OpenTask[], today: string): string | undefined {
-  const friday = addDays(today, 1);
-  const dueFriday = open.filter((t) => t.due === friday);
-  if (dueFriday.length === 0) return undefined;
-  const overdue = open.filter((t) => t.due !== undefined && t.due < today);
-  const lines = [`⏰ *Due tomorrow (${dayName(friday)})*: ${dueFriday.length} still open`, "", ...bullets(dueFriday)];
-  if (overdue.length) lines.push("", `Also overdue: ${overdue.length}`);
-  lines.push("", 'Send "done 2" after "list", or "list" to see them all.');
-  return lines.join("\n");
-}
-
-export async function maybeSendFridayNudge(env: Env, now: Date = new Date()): Promise<void> {
-  const to = target(env);
-  if (!to) return;
-  const zone = taskTimeZone(env);
-  const { day, hour } = localDayAndHour(now, zone);
-  if (day !== 4 || hour < NUDGE_HOUR) return;
-  const today = localDate(now, zone);
-  if (!(await claim(env, `task_friday_nudge:${today}`, now))) return;
-  let text: string | undefined;
-  try {
-    text = fridayNudgeText(await openTasks(env), today);
-  } catch (err) {
-    console.error("Friday nudge: Tasks could not be read", err);
-    return;
-  }
-  if (text) await sendMessage(env, to.chatId, `Hat: ${TASK_MANAGER_HAT_NAME}.\n\n${text}`, undefined, to.threadId);
-}
-
 /** The weekly review's text. Pure. */
-export function weeklyReviewText(done: OpenTask[], open: OpenTask[], sunday: string): string {
+export function weeklyReviewText(done: OpenTask[], open: OpenTask[], sunday: string, note?: string): string {
   const monday = addDays(sunday, -6);
   const overdue = open.filter((t) => t.due !== undefined && t.due < sunday);
   const coming = open.filter((t) => t.due !== undefined && t.due > sunday && t.due <= addDays(sunday, 7));
@@ -98,6 +66,8 @@ export function weeklyReviewText(done: OpenTask[], open: OpenTask[], sunday: str
   lines.push("", `⚠️ Still overdue: ${overdue.length}`, ...bullets(overdue, 8));
   lines.push("", `📅 Due in the next 7 days: ${coming.length}`);
   if (done.length === 0 && overdue.length === 0 && coming.length === 0) lines.push("", "A quiet week.");
+  if (done.length) lines.push("", `🧮 Split: ${categorySplit(done)}`);
+  if (note) lines.push("", `🎯 ${escapeTelegramMarkdown(note)}`);
   return lines.join("\n");
 }
 
@@ -127,5 +97,6 @@ export async function maybeSendWeeklyReview(env: Env, now: Date = new Date()): P
     console.error("Weekly review: Tasks could not be read", err);
     return;
   }
-  await sendMessage(env, to.chatId, `Hat: ${TASK_MANAGER_HAT_NAME}.\n\n${weeklyReviewText(done, open, sunday)}`, undefined, to.threadId);
+  const note = await coachingNote(env, done, open, sunday);
+  await sendMessage(env, to.chatId, `Hat: ${TASK_MANAGER_HAT_NAME}.\n\n${weeklyReviewText(done, open, sunday, note)}`, undefined, to.threadId);
 }

@@ -10,6 +10,8 @@ export type NotionProperties = Record<string, NotionPropertyValue>;
 export interface NotionPage {
   id: string;
   url: string;
+  /** ISO time of the page's last edit, as Notion returns it. */
+  last_edited_time?: string;
   properties: Record<string, any>;
   /**
    * Which database/data source this page actually lives in, e.g.
@@ -166,7 +168,13 @@ export async function queryDataSource(
     // this individually.
     return (data.results ?? [])
       .filter((p: any) => !p.archived && !p.in_trash)
-      .map((p: any) => ({ id: p.id, url: p.url, properties: p.properties }));
+      .map((p: any) => ({
+        id: p.id,
+        url: p.url,
+        properties: p.properties,
+        // Kept when Notion returns it (the Task Manager reads "touched" and "done today" from it).
+        ...(typeof p.last_edited_time === "string" ? { last_edited_time: p.last_edited_time } : {}),
+      }));
   });
 }
 

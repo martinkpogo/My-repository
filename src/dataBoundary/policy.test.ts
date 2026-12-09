@@ -4,7 +4,7 @@ import { SEMANTIC_TASK_REGISTRY, isSemanticTaskId } from "./registry";
 import { DataBoundaryEvaluator, createBoundaryAuditEntry, defaultDataBoundaryEvaluator } from "./policy";
 import type { BoundaryContext, DataTransformation, SemanticTaskId, TransformationResult } from "./types";
 
-test("1. Validates all 73 semantic task IDs in SEMANTIC_TASK_REGISTRY", () => {
+test("1. Validates all 74 semantic task IDs in SEMANTIC_TASK_REGISTRY", () => {
   const expectedTaskIds: SemanticTaskId[] = [
     "routing.enquiry_classification",
     "routing.marketing_specialization_check",
@@ -75,9 +75,10 @@ test("1. Validates all 73 semantic task IDs in SEMANTIC_TASK_REGISTRY", () => {
     "operations.task_import",
     "operations.task_prioritise",
     "operations.task_plan",
+    "operations.task_coach",
   ];
 
-  assert.strictEqual(Object.keys(SEMANTIC_TASK_REGISTRY).length, 73);
+  assert.strictEqual(Object.keys(SEMANTIC_TASK_REGISTRY).length, 74);
   for (const id of expectedTaskIds) {
     assert.strictEqual(isSemanticTaskId(id), true);
     assert.ok(SEMANTIC_TASK_REGISTRY[id]);

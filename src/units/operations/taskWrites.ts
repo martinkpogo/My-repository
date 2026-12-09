@@ -9,7 +9,7 @@ import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { LIST_NUMBERS_KEY, localDate, taskTimeZone, toOpenTask, type ListedTask } from "./taskManager";
 import { kvGet } from "../../kvStore";
 import { TASK_CALLBACK_PREFIX, TASK_MANAGER_DEFINITION_PAGE_ID, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
-import type { FormatQuestions, OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
+import type { FormatQuestions, NudgeAct, NudgeItem, OperationsWorkState, PendingTask, TaskDraft, TaskField, TaskImportQueue } from "./operationsState";
 import { classifyFormat, countLine, expandFormats, groupedPostLines, shortLabel, withoutExisting } from "./taskListFormat";
 
 /**
@@ -803,6 +803,7 @@ function readBackDifferences(page: NotionPage, pending: PendingTask): string[] {
  */
 export async function handleTaskCardTap(env: Env, state: WorkState, approved: boolean, value?: string, now: Date = new Date()): Promise<WorkState> {
   if (value && value.startsWith("fmt_")) return handleFormatTap(env, state, value, now);
+  if (value && value.startsWith("nd_")) return handleNudgeTap(env, state, value, now);
   if (value === "manyok" || value === "manyno") return handleManyTap(env, state, value === "manyok");
   if (value === "saveall" || value === "bulkok" || value === "bulkback") return handleBulkTap(env, state, value, now);
   if (value && value !== "approve" && value !== "reject" && value !== "edit") return handleGuideTap(env, state, value, now);
@@ -1125,6 +1126,74 @@ async function handleFormatTap(env: Env, state: WorkState, value: string, now: D
   return questions.next.kind === "import"
     ? finishImport(env, state, questions.items, questions.next, existing, now)
     : offerExpanded(env, state, withoutExisting(expandFormats(questions.items), existing).fresh, questions.next.intro);
+}
+
+// --- the accountability partner's one-tap buttons (Martin, 2026-12-10) -------------------
+
+const NUDGE_LABELS: Record<NudgeAct, string> = { done: "✅ Done", today: "Do it today", tom: "Tomorrow", drop: "🗑 Drop" };
+
+/**
+ * Sends a morning plan or evening wrap-up whose flagged tasks carry buttons.
+ * A button is Martin's approval of the exact change its label names ("Done",
+ * "Do it today", "Tomorrow", "Drop"), applied to that one task and no other.
+ * `gap` adds the "Plan outbound for next week" button. Called through the
+ * Operations manifest's `offerNudges` operation. Writes nothing.
+ */
+export async function offerNudges(env: Env, state: WorkState, text: string, items: NudgeItem[], gap = false): Promise<WorkState> {
+  const ops = operationsOf(state);
+  ops.nudges = { items, gap };
+  const b = (label: string, value: string): InlineButton => ({ text: label, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:${value}` });
+  const rows: InlineButton[][] = items.map((item) => item.acts.map((act) => b(`${item.n} · ${NUDGE_LABELS[act]}`, `nd_${act}_${item.n}`)));
+  if (gap) rows.push([b("🧭 Plan outbound for next week", "gap_plan")]);
+  state.stage = "awaiting_nudge_tap";
+  await say(env, state, text, rows.length ? rows : undefined);
+  return state;
+}
+
+/** One tap on a nudge button: re-read the task, change it only if nobody has since, read it back, and say so. */
+async function handleNudgeTap(env: Env, state: WorkState, value: string, now: Date): Promise<WorkState> {
+  const nudges = operationsOf(state).nudges;
+  const m = value.match(/^nd_(done|today|tom|drop)_(\d{1,2})$/);
+  const item = m && nudges?.items.find((i) => i.n === Number(m[2]) && i.acts.includes(m[1] as NudgeAct));
+  if (!m || !item) {
+    await say(env, state, "That button has already been used. Nothing was changed.");
+    return state;
+  }
+  nudges!.items = nudges!.items.filter((i) => i !== item); // consumed first: a second tap does nothing
+  const act = m[1] as NudgeAct;
+  const today = localDate(now, taskTimeZone(env));
+  const changes: { status?: string; due?: string } =
+    act === "done" ? { status: "Done" } : act === "drop" ? { status: "Archived" } : { due: act === "today" ? today : addDays(today, 1) };
+  const single: PendingTask = { kind: "update", pageId: item.pageId, name: item.name, before: item.before, changes };
+  const label = escapeTelegramMarkdown(shortLabel(item.name));
+  let row;
+  try {
+    row = toOpenTask(await getPage(env, item.pageId, workSessionContext(state)));
+  } catch (err) {
+    console.error(`Task Manager nudge: could not read ${item.pageId}`, err);
+    nudges!.items.push(item);
+    await say(env, state, `I couldn't read ${label} just now, so nothing was changed. Tap the button again to retry.`);
+    return state;
+  }
+  if (row.status !== item.before.status || row.due !== item.before.due || row.priority !== item.before.priority) {
+    await say(env, state, `${label} was changed after that message. Left alone.`);
+    return state;
+  }
+  try {
+    const proof = mintApprovalProofForWork(state, env.TASKS_DATA_SOURCE_ID ?? "");
+    await updatePage(env, item.pageId, propertiesFor(single), workSessionContext(state, proof));
+    const after = await getPage(env, item.pageId, workSessionContext(state));
+    if (readBackDifferences(after, single).length) throw new Error("read-back did not match");
+  } catch (err) {
+    console.error(`Task Manager nudge: change failed for ${item.pageId}`, err);
+    await logActivity(env, { entry: "Task change from a nudge needs checking", type: "Blocker", area: "Operations", decisionRationale: `The update or its read-back failed: ${err instanceof Error ? err.message : String(err)}`, outcome: "Blocked", workId: state.workId });
+    await say(env, state, `⚠️ I couldn't confirm the change to ${label}. Please check it in Notion.`);
+    return state;
+  }
+  await logActivity(env, { entry: "Task changed from a nudge", type: "Activity", area: "Operations", activity: "Martin tapped a button naming the exact change; the task was re-read, updated and read back.", outcome: "Complete", workId: state.workId });
+  const said = act === "done" ? "marked Done" : act === "drop" ? "dropped" : act === "today" ? "due today" : "moved to tomorrow";
+  await say(env, state, `${label} — ${said}.`);
+  return state;
 }
 
 /** The remaining imported tasks as they would be saved: each with the "for all" answers filled in. */
