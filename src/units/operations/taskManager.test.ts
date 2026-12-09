@@ -207,12 +207,13 @@ test("Task Manager S1: task names are escaped for Telegram Markdown", () => {
 
 test("Task Manager S1: a Notion row is read from Task name, Status, Due and Priority", () => {
   assert.deepStrictEqual(toOpenTask(taskPage("Call bank", "In progress", "2026-12-09T10:00:00.000+00:00", "High") as any), {
+    id: "page-Call bank",
     name: "Call bank",
     status: "In progress",
     due: "2026-12-09",
     priority: "High",
   });
-  assert.deepStrictEqual(toOpenTask({ id: "x", url: "", properties: {} } as any), { name: "(untitled task)", status: "", due: undefined, priority: undefined });
+  assert.deepStrictEqual(toOpenTask({ id: "x", url: "", properties: {} } as any), { id: "x", name: "(untitled task)", status: "", due: undefined, priority: undefined });
 });
 
 test("Task Manager S1: 'today' is judged in the morning brief's time zone", () => {

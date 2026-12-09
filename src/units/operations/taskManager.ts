@@ -3,6 +3,7 @@ import { userLookupContext, AccessDeniedError } from "../../access";
 import { queryDataSource, plainText, NotionApiError, type NotionPage } from "../../notion";
 import { escapeTelegramMarkdown } from "../../runtime/workStatus";
 import { generate } from "../../ai";
+import { kvPut } from "../../kvStore";
 import { shortLabel } from "./taskListFormat";
 
 /**
@@ -25,6 +26,8 @@ export { TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
 const CLOSED_STATUSES = ["Done", "Archived"] as const;
 
 export interface OpenTask {
+  /** The Notion page id, when the task came from Notion. */
+  id?: string;
   name: string;
   status: string;
   /** "YYYY-MM-DD", or undefined when the task has no due date. */
@@ -67,6 +70,7 @@ export function toOpenTask(page: NotionPage): OpenTask {
   const props = page.properties ?? {};
   const dueStart: unknown = props["Due"]?.date?.start;
   return {
+    id: page.id,
     name: plainText(props["Task name"]).trim() || "(untitled task)",
     status: props["Status"]?.status?.name ?? "",
     due: typeof dueStart === "string" && dueStart.length >= 10 ? dueStart.slice(0, 10) : undefined,
@@ -105,8 +109,13 @@ function details(task: OpenTask, showDue: boolean): string {
  * priority. Pure, so it is tested directly.
  */
 export function formatOpenTasks(tasks: OpenTask[], today: string): string {
+  return listOpenTasksNumbered(tasks, today).text;
+}
+
+/** The list's text and its tasks in numbered order (number n is `order[n - 1]`). Pure. */
+export function listOpenTasksNumbered(tasks: OpenTask[], today: string): { text: string; order: OpenTask[] } {
   const open = tasks.filter((t) => !(CLOSED_STATUSES as readonly string[]).includes(t.status)).sort(compareTasks);
-  if (open.length === 0) return "No open tasks in the Tasks database.";
+  if (open.length === 0) return { text: "No open tasks in the Tasks database.", order: [] };
   const weekEnd = addDays(today, 7);
   const groups: { title: string; items: OpenTask[]; showDue: boolean }[] = [
     { title: "🔴 Overdue", items: open.filter((t) => t.due !== undefined && t.due < today), showDue: true },
@@ -116,17 +125,29 @@ export function formatOpenTasks(tasks: OpenTask[], today: string): string {
     { title: "⚪ No due date", items: open.filter((t) => t.due === undefined), showDue: false },
   ];
   let n = 0;
+  const order: OpenTask[] = [];
   const sections = groups
     .filter((g) => g.items.length > 0)
     .map((g) => {
       const items = g.items.map((t) => {
         n += 1;
+        order.push(t);
         const under = details(t, g.showDue);
         return `${n}. ${escapeTelegramMarkdown(shortLabel(t.name))}${under ? `\n   ${under}` : ""}`;
       });
       return `${g.title}\n\n${items.join("\n\n")}`;
     });
-  return `📋 ${open.length} open task${open.length === 1 ? "" : "s"}\n\n${sections.join("\n\n")}`;
+  return { text: `📋 ${open.length} open task${open.length === 1 ? "" : "s"}\n\n${sections.join("\n\n")}`, order };
+}
+
+/** KV key for the numbers of the last open-tasks list shown (Martin's single Tasks topic). */
+export const LIST_NUMBERS_KEY = "task_list_numbers";
+
+/** The task each number in the last list stood for, so "done 2" means what Martin saw. */
+export interface ListedTask {
+  n: number;
+  id: string;
+  name: string;
 }
 
 /** Notion filter: every task whose Status is not a closed one. */
@@ -157,7 +178,12 @@ export async function listOpenTasks(env: Env, now: Date = new Date()): Promise<s
     }
     return "I couldn't read the Tasks database just now, so I can't list your tasks. Please try again shortly.";
   }
-  const reply = formatOpenTasks(pages.map(toOpenTask), localDate(now, taskTimeZone(env)));
+  const { text: reply, order } = listOpenTasksNumbered(pages.map(toOpenTask), localDate(now, taskTimeZone(env)));
+  // Remember what each number stood for (a week), for "done 2" / "move 3 to Monday".
+  const numbers: ListedTask[] = order.flatMap((t, i) => (t.id ? [{ n: i + 1, id: t.id, name: t.name }] : []));
+  await kvPut(env, LIST_NUMBERS_KEY, JSON.stringify(numbers), { expirationTtl: 7 * 24 * 60 * 60 }).catch((err) =>
+    console.error("Task Manager list_open: could not remember the list numbers", err),
+  );
   // Notion returns at most 100 rows per query; say so rather than imply the list is complete.
   return pages.length >= 100 ? `${reply}\n\n(Showing the first 100 open tasks.)` : reply;
 }

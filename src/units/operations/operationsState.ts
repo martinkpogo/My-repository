@@ -58,6 +58,11 @@ export interface OperationsWorkState {
   pendingTask?: PendingTask;
   guide?: TaskGuide;
   importQueue?: TaskImportQueue;
+  /** One change to several tasks picked by their list numbers ("done 1 3 4"), waiting for ✅. */
+  pendingMany?: {
+    items: { n: number; pageId: string; name: string; before: { status: string; due?: string; priority?: string } }[];
+    changes: { status?: string; due?: string; priority?: string };
+  };
   /** Lines waiting to go out with the next message (see taskWrites.ts say), so each step is one Telegram message. */
   notice?: string;
 }
