@@ -41,6 +41,8 @@ export interface Env {
    * Manager says so instead of reading anything else.
    */
   TASKS_DATA_SOURCE_ID?: string;
+  /** Martin's Weekly calendars list: calendars the Task Manager reads every Sunday evening. */
+  TASK_CALENDARS_DATA_SOURCE_ID?: string;
   /**
    * The Research database (Operation Records / Research): results of
    * Martin-started research (/research, /deep_research -- Build Decision,

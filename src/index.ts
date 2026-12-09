@@ -44,6 +44,7 @@ import { MATTER_CURRENT_WORK_PREFIX, continueMatterWork } from "./matterContinua
 import { continueExistingWork, resumeNotice } from "./workContinuation";
 import { CRON_STAMP_MIN_INTERVAL_MS, kvDelete, kvGet, kvList, kvPut, kvPutHeartbeat, maybeSweepKvFallback, kvFallbackStatus, sweepKvFallback } from "./kvStore";
 import { maybeSendMorningBrief } from "./morningBrief";
+import { maybeRunWeeklyCalendarCheck } from "./units/operations/weeklyCalendars";
 import { consumeEnigSuggestion, ENIG_SUGGEST_CALLBACK } from "./enigSuggestion";
 import { consumeRecordsOffer, ENIG_RECORDS_CALLBACK } from "./enigRecords";
 import { enigChatReply } from "./chat";
@@ -545,6 +546,10 @@ export default {
     // src/morningBrief.ts). Read-only notification -- isolated so a failure
     // here never blocks Handoff discovery below.
     await maybeSendMorningBrief(env).catch((err) => console.error("scheduled: morning brief failed", err));
+    // The Task Manager's Sunday calendar check (Martin, 2026-12-08): once a
+    // week, self-throttled (src/units/operations/weeklyCalendars.ts). It only
+    // offers a list; nothing is written without Martin's approval.
+    await maybeRunWeeklyCalendarCheck(env).catch((err) => console.error("scheduled: weekly calendar check failed", err));
     try {
       await discoverPendingHandoffsAllUnits(env);
       await checkStaleHandoffs(env);

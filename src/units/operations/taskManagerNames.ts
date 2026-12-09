@@ -10,3 +10,6 @@ export const TASK_CALLBACK_PREFIX = "taskcard";
 
 /** The Notion Hat page "Operations — Task Manager", read live before any draft is shown. */
 export const TASK_MANAGER_DEFINITION_PAGE_ID = "430cb004-e583-8175-8b22-d4d2472265fe";
+
+/** The Operations operation that offers the Sunday list of next week's calendar posts. */
+export const OFFER_WEEKLY_TASKS = "offerWeeklyTasks";

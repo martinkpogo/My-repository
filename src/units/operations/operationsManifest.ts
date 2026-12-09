@@ -4,7 +4,8 @@ import type { HatManifest, UnitManifest } from "../unitManifest";
 import * as taskManager from "./taskManager";
 import * as taskWrites from "./taskWrites";
 import * as taskImport from "./taskImport";
-import { TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import { OFFER_WEEKLY_TASKS, TASK_CALLBACK_PREFIX, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
+import type { TaskDraft } from "./operationsState";
 
 /**
  * The Operations Unit's manifest (Martin, 2026-12-08: Operations is a real
@@ -140,6 +141,16 @@ export const operationsManifest: UnitManifest = {
   unit: "Operations",
   hats: {
     [taskManagerHat.name]: taskManagerHat,
+  },
+  operations: {
+    /** The Sunday offer of next week's calendar posts (weeklyCalendars.ts), run on the Work created for it. */
+    [OFFER_WEEKLY_TASKS]: {
+      run: async (env, state, input: { items: TaskDraft[]; intro: string }) => ({
+        state: await taskWrites.offerWeeklyTasks(env, state, input.items, input.intro),
+        result: true,
+      }),
+      failed: false,
+    },
   },
   intakeClassificationTaskId: "operations.intake_classification",
   intakeIntroLine: "You route incoming Operations requests for ENIG to one of its Hats: Task Manager (Martin's own task list).",

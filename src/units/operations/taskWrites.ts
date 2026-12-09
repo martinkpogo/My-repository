@@ -518,6 +518,8 @@ async function handleGuideTap(env: Env, state: WorkState, value: string, now: Da
     const queue = operationsOf(state).importQueue;
     operationsOf(state).guide = undefined;
     operationsOf(state).importQueue = undefined;
+    operationsOf(state).pendingTask = undefined;
+    state.pendingActionSummary = undefined;
     state.awaiting = undefined;
     state.stage = "cancelled";
     operationsOf(state).notice = undefined;
@@ -794,6 +796,56 @@ export async function startTaskImport(env: Env, state: WorkState, items: TaskDra
   return nextImported(env, state, now);
 }
 
+/**
+ * The one list every task still to save is shown on, with ✅ Save all and a
+ * way back to going through them one by one. Writes nothing.
+ */
+async function sendBulkList(env: Env, state: WorkState, pending: PendingTask & { kind: "create" }, queue: TaskImportQueue, backLabel: string, weekly = false): Promise<WorkState> {
+  const tasks: TaskDraft[] = [pending, ...remainingDrafts(queue)];
+  const shared = queue.sameForAll.values;
+  const sharedLine = weekly
+    ? `All due ${pending.due ? formatDate(pending.due) : "with no date"}. Category and priority are each calendar's defaults (Notion: Weekly calendars).`
+    : `Priority: ${shared.priority ?? "none"} · Category: ${shared.category ? escapeTelegramMarkdown(shared.category) : "none"} · Comments: ${shared.notes ? escapeTelegramMarkdown(shared.notes) : "none"}`;
+  const lines = tasks.map((t, i) => {
+    const bits = weekly
+      ? [escapeTelegramMarkdown(t.name ?? ""), t.notes ? escapeTelegramMarkdown(t.notes) : "no posting date", t.category ? escapeTelegramMarkdown(t.category) : "no category", t.priority ?? "no priority"]
+      : [escapeTelegramMarkdown(t.name ?? ""), t.due ? formatDate(t.due) : "no date"];
+    return `${i + 1}. ${bits.join(" · ")}`;
+  });
+  const message = [`*Save all ${tasks.length} task${tasks.length === 1 ? "" : "s"}?*`, sharedLine, "", ...lines, "", "Nothing is saved until you tap ✅ Save all."].join("\n");
+  const buttons: InlineButton[][] = [
+    [
+      { text: `✅ Save all ${tasks.length}`, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:bulkok` },
+      { text: backLabel, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:bulkback` },
+    ],
+  ];
+  if (weekly) buttons.push([{ text: "❌ Not now", callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:cancel` }]);
+  state.stage = "awaiting_bulk_task_approval";
+  state.pendingActionSummary = { label: `Save ${tasks.length} tasks`, message, buttons, createdAt: new Date().toISOString() };
+  await say(env, state, message, buttons);
+  return state;
+}
+
+/**
+ * The Sunday offer (Martin, 2026-12-08): next week's new posts from the
+ * Weekly calendars list, each with its calendar's default category and
+ * priority, on one list -- ✅ Save all, ⏭ Go through them, or ❌ Not now.
+ * Called through the Operations manifest's `offerWeeklyTasks` operation on a
+ * Work created by weeklyCalendars.ts. Writes nothing.
+ */
+export async function offerWeeklyTasks(env: Env, state: WorkState, items: TaskDraft[], intro: string): Promise<WorkState> {
+  const ops = operationsOf(state);
+  const [first, ...rest] = items;
+  if (!first?.name) throw new Error("offerWeeklyTasks: no tasks to offer");
+  // Priority, category and comments are settled for every task (from the calendar, comments none),
+  // so going through them one by one asks nothing and ⏩ Save all remaining stays offered.
+  ops.importQueue = { remaining: rest, total: items.length, done: 0, saved: 0, sameForAll: { fields: [...BULK_FIELDS], values: {} } };
+  ops.pendingTask = { ...first, kind: "create", name: first.name };
+  ops.guide = { draft: { ...first }, asked: [...FIELD_ORDER] };
+  note(state, intro);
+  return sendBulkList(env, state, ops.pendingTask, ops.importQueue, "⏭ Go through them", true);
+}
+
 /** The remaining imported tasks as they would be saved: each with the "for all" answers filled in. */
 function remainingDrafts(queue: TaskImportQueue): TaskDraft[] {
   return queue.remaining.map((item) => {
@@ -820,32 +872,11 @@ async function handleBulkTap(env: Env, state: WorkState, value: string, now: Dat
     return state;
   }
   if (value === "saveall") {
-    const count = saveAllCount(state);
-    if (count === 0) {
+    if (saveAllCount(state) === 0) {
       await sendHatMessage(env, target(state), "That button is out of date. Nothing was saved.");
       return state;
     }
-    const tasks = [pending, ...remainingDrafts(queue)];
-    const shared = queue.sameForAll.values;
-    const lines = tasks.map((t, i) => `${i + 1}. ${escapeTelegramMarkdown(t.name ?? "")}${t.due ? ` · ${formatDate(t.due)}` : " · no date"}`);
-    const message = [
-      `*Save all ${tasks.length} tasks?*`,
-      `Priority: ${shared.priority ?? "none"} · Category: ${shared.category ? escapeTelegramMarkdown(shared.category) : "none"} · Comments: ${shared.notes ? escapeTelegramMarkdown(shared.notes) : "none"}`,
-      "",
-      ...lines,
-      "",
-      "Nothing is saved until you tap ✅ Save all.",
-    ].join("\n");
-    const buttons: InlineButton[][] = [
-      [
-        { text: `✅ Save all ${tasks.length}`, callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:bulkok` },
-        { text: "↩ Back", callback_data: `${TASK_CALLBACK_PREFIX}:${state.workId}:bulkback` },
-      ],
-    ];
-    state.stage = "awaiting_bulk_task_approval";
-    state.pendingActionSummary = { label: `Save ${tasks.length} tasks`, message, buttons, createdAt: new Date().toISOString() };
-    await sendHatMessage(env, target(state), message, buttons);
-    return state;
+    return sendBulkList(env, state, pending, queue, "↩ Back");
   }
   if (value === "bulkback") {
     if (state.stage !== "awaiting_bulk_task_approval") {

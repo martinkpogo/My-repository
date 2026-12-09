@@ -63,6 +63,7 @@ const SOURCE_LABELS: Record<GovernedSource, string> = {
   call_notes: "Call Notes",
   payments: "Payments",
   tasks: "Tasks",
+  task_calendars: "Weekly calendars",
 };
 
 /**
