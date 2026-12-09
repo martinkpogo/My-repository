@@ -17,9 +17,13 @@ import type { TaskDraft } from "./operationsState";
  * 18:00 in the Task Manager's time zone, on the Worker's existing cron tick (no
  * new schedule), the Task Manager:
  *   1. reads Martin's Weekly calendars list in Notion (active rows only);
- *   2. reads each calendar, read-only, for next Monday-Sunday's dated posts;
- *   3. drops posts already in the Tasks database for that week;
- *   4. fills in each calendar's default category and priority;
+ *   2. reads each calendar, read-only, for the posts going out the week
+ *      after the one about to start (Martin's rhythm, 2026-12-08: during a
+ *      week he prepares the next week's posts and submits them by Friday);
+ *   3. makes each one a task due that coming Friday, noting its posting date
+ *      in the task's comments ("Posts Wed 23 Dec");
+ *   4. drops posts already in the Tasks database, and fills in each
+ *      calendar's default category and priority;
  *   5. offers them in the Tasks topic on one list (✅ Save all / ⏭ Go
  *      through them / ❌ Not now) on a new Task Manager Work.
  * Nothing is written to Tasks here: only Martin's ✅ on that list writes.
@@ -66,21 +70,39 @@ export function localDayAndHour(now: Date, timeZone: string): { day: number; hou
   return { day: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(parts.weekday ?? ""), hour: Number(parts.hour) };
 }
 
-/** Next Monday to Sunday, seen from a Sunday. Pure. */
-export function nextWeek(sunday: string): ImportWindow {
-  return { from: addDays(sunday, 1), to: addDays(sunday, 7), label: "next week" };
+/**
+ * Seen from a Sunday: the posting week (the Monday-Sunday after the coming
+ * one) and the Friday of the coming week, when its posts are due. Pure.
+ */
+export function preparationWeek(sunday: string): { posting: ImportWindow; dueFriday: string } {
+  const from = addDays(sunday, 8);
+  const to = addDays(sunday, 14);
+  return { posting: { from, to, label: `the week of ${shortDate(from)} – ${shortDate(to)}` }, dueFriday: addDays(sunday, 5) };
+}
+
+function shortDate(isoDate: string): string {
+  return new Date(`${isoDate}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+}
+
+/** A calendar post as a task for the preparation week: due that Friday, its posting date in the comments. Pure. */
+export function asPreparationTask(post: TaskDraft, dueFriday: string): TaskDraft {
+  return { name: post.name, due: dueFriday, notes: post.due ? `Posts ${shortDate(post.due)}` : undefined, category: post.category, priority: post.priority };
 }
 
 function normalise(name: string): string {
   return name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-/** Leaves out posts already in Tasks with the same name and date. Pure. */
+/**
+ * Leaves out posts already in Tasks under the same name (among the tasks due
+ * in the two weeks the check covers, whether added by hand with the posting
+ * date or by an earlier check with the Friday). Pure.
+ */
 export function dropExisting(items: TaskDraft[], existing: { name: string; due?: string }[]): TaskDraft[] {
-  const seen = new Set(existing.map((t) => `${normalise(t.name)}|${t.due ?? ""}`));
+  const seen = new Set(existing.map((t) => normalise(t.name)));
   const out: TaskDraft[] = [];
   for (const item of items) {
-    const key = `${normalise(item.name ?? "")}|${item.due ?? ""}`;
+    const key = normalise(item.name ?? "");
     if (seen.has(key)) continue;
     seen.add(key); // the same post listed twice is offered once
     out.push(item);
@@ -122,7 +144,9 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
   await kvPut(env, claimKey, now.toISOString(), { expirationTtl: 8 * 24 * 60 * 60 });
 
   const say = (text: string) => sendMessage(env, chatId, `Hat: ${TASK_MANAGER_HAT_NAME}.\n\n${text}`, undefined, threadId);
-  const window = nextWeek(sunday);
+  const { posting, dueFriday } = preparationWeek(sunday);
+  // Tasks already in the database anywhere from Monday to the posting week's Sunday count as already added.
+  const covered: ImportWindow = { from: addDays(sunday, 1), to: posting.to, label: posting.label };
 
   let calendars: WeeklyCalendar[];
   try {
@@ -143,13 +167,13 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
       unread.push(`${calendar.name} (not a Google Sheet or Doc link)`);
       continue;
     }
-    const read = await findTasksInLinkedFile(env, parsed.fileType, parsed.fileId, window, sunday);
+    const read = await findTasksInLinkedFile(env, parsed.fileType, parsed.fileId, posting, sunday);
     if (!read.ok) {
       unread.push(calendar.name);
       continue;
     }
     for (const task of read.tasks) {
-      // Weekly: only dated posts inside the week (an undated item would come back every Sunday).
+      // Weekly: only dated posts inside the posting week (an undated item would come back every Sunday).
       if (!task.due) continue;
       found.push({ ...task, category: task.category ?? calendar.category, priority: task.priority ?? calendar.priority });
     }
@@ -157,23 +181,24 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
 
   let fresh: TaskDraft[];
   try {
-    fresh = dropExisting(found, await existingTasksIn(env, window));
+    fresh = dropExisting(found, await existingTasksIn(env, covered));
   } catch (err) {
     console.error("Weekly calendars: Tasks could not be read for duplicates", err);
-    await say("⚠️ Sunday calendar check: I couldn't read the Tasks database to leave out posts you already have, so I haven't offered anything. Send a calendar link with \"next week\" to add them by hand.");
+    await say("⚠️ Sunday calendar check: I couldn't read the Tasks database to leave out posts you already have, so I haven't offered anything. Send a calendar link with \"next 14 days\" to add them by hand.");
     return;
   }
+  // In posting order, then each becomes a preparation task due this coming Friday.
   fresh.sort((a, b) => (a.due ?? "").localeCompare(b.due ?? ""));
-  const taken = fresh.slice(0, MAX_WEEKLY_TASKS);
+  const taken = fresh.slice(0, MAX_WEEKLY_TASKS).map((post) => asPreparationTask(post, dueFriday));
   const unreadLine = unread.length ? `\n\n⚠️ Couldn't read: ${unread.map(escapeTelegramMarkdown).join("; ")}.` : "";
 
   if (taken.length === 0) {
-    await say(`Sunday calendar check: no new posts for next week (${window.from} to ${window.to}) in your ${calendars.length} calendar${calendars.length === 1 ? "" : "s"}.${unreadLine}`);
+    await say(`Sunday calendar check: no new posts for ${posting.label} in your ${calendars.length} calendar${calendars.length === 1 ? "" : "s"}.${unreadLine}`);
     return;
   }
 
   const more = fresh.length > taken.length ? ` (${fresh.length} found; showing the first ${taken.length})` : "";
-  const intro = `*Sunday calendar check:* ${taken.length} new post${taken.length === 1 ? "" : "s"} for next week from ${calendars.length} calendar${calendars.length === 1 ? "" : "s"}${more}.${unreadLine}`;
+  const intro = `*Sunday calendar check:* ${taken.length} post${taken.length === 1 ? "" : "s"} going out ${posting.label.replace(/^the week of /, "")} to prepare this week, all due ${shortDate(dueFriday)}, from ${calendars.length} calendar${calendars.length === 1 ? "" : "s"}${more}.${unreadLine}`;
   try {
     const workId = newWorkId();
     const stub = getSessionStub(env, workId);
@@ -190,6 +215,6 @@ export async function maybeRunWeeklyCalendarCheck(env: Env, now: Date = new Date
       decisionRationale: `Creating the Task Manager Work or sending its list failed: ${err instanceof Error ? err.message : String(err)}`,
       outcome: "Blocked",
     }).catch(() => {});
-    await say("⚠️ Sunday calendar check: I found new posts for next week but couldn't send the list. Send a calendar link with \"next week\" to add them by hand.").catch(() => {});
+    await say("⚠️ Sunday calendar check: I found new posts to prepare but couldn't send the list. Send a calendar link with \"next 14 days\" to add them by hand.").catch(() => {});
   }
 }

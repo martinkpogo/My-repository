@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import type { Env, WorkState } from "../../types";
-import { dropExisting, localDayAndHour, maybeRunWeeklyCalendarCheck, nextWeek, toWeeklyCalendar } from "./weeklyCalendars";
+import { asPreparationTask, dropExisting, localDayAndHour, maybeRunWeeklyCalendarCheck, preparationWeek, toWeeklyCalendar } from "./weeklyCalendars";
 import { handleTaskCardTap } from "./taskWrites";
 import { runUnitOperationOnWork } from "../unitOperations";
 import { TASK_MANAGER_DEFINITION_PAGE_ID } from "./taskManagerNames";
@@ -72,13 +72,14 @@ function fakeEnv(overrides: Partial<Env> = {}) {
   return { env, works: sessions.works, kv: store };
 }
 
+// Seen from Sun 13 Dec: this week (14-18 Dec) Martin prepares the posts going out 21-27 Dec.
 const CALENDAR = [
   ["Date", "Content Concept"],
-  ["13 Dec 2026", "Already posted today"],
-  ["14 Dec 2026", "Morning routine reel"],
-  ["16 Dec 2026", "FAQ carousel"],
-  ["20 Dec 2026", "Weekend breakfast"],
-  ["22 Dec 2026", "Christmas countdown"],
+  ["16 Dec 2026", "Posting this week (already prepared)"],
+  ["21 Dec 2026", "Morning routine reel"],
+  ["23 Dec 2026", "FAQ carousel"],
+  ["27 Dec 2026", "Weekend breakfast"],
+  ["28 Dec 2026", "New year teaser"],
   ["", "Evergreen idea"],
 ];
 
@@ -154,7 +155,7 @@ function echo(body: any) {
     Due: { date: p.Due?.date ?? null },
     Priority: { select: p.Priority?.select ?? null },
     Category: { select: p.Category?.select ?? null },
-    Notes: { rich_text: [] },
+    Notes: { rich_text: (p.Notes?.rich_text ?? []).map((r: any) => ({ plain_text: r.text.content })) },
   };
 }
 
@@ -167,10 +168,20 @@ const taskWrites = (log: Log) => log.writes.filter((w) => w.parent?.data_source_
 
 // --- pure parts --------------------------------------------------------------
 
-test("Task Manager weekly: Sunday 18:00 local and next Monday to Sunday", () => {
+test("Task Manager weekly: on Sunday 18:00 it looks at the week after the coming one, due the coming Friday", () => {
   assert.deepStrictEqual(localDayAndHour(SUNDAY_EVENING, "UTC"), { day: 0, hour: 18 });
   assert.deepStrictEqual(localDayAndHour(new Date("2026-12-13T17:59:00Z"), "UTC"), { day: 0, hour: 17 });
-  assert.deepStrictEqual(nextWeek("2026-12-13"), { from: "2026-12-14", to: "2026-12-20", label: "next week" });
+  assert.deepStrictEqual(preparationWeek("2026-12-13"), {
+    posting: { from: "2026-12-21", to: "2026-12-27", label: "the week of Mon 21 Dec – Sun 27 Dec" },
+    dueFriday: "2026-12-18",
+  });
+  assert.deepStrictEqual(asPreparationTask({ name: "Reel", due: "2026-12-23", category: "Client work", priority: "Medium" }, "2026-12-18"), {
+    name: "Reel",
+    due: "2026-12-18",
+    notes: "Posts Wed 23 Dec",
+    category: "Client work",
+    priority: "Medium",
+  });
 });
 
 test("Task Manager weekly: a list row needs a link; its category and priority are the defaults", () => {
@@ -178,12 +189,12 @@ test("Task Manager weekly: a list row needs a link; its category and priority ar
   assert.strictEqual(toWeeklyCalendar({ id: "x", properties: { Calendar: { title: [] }, Link: { url: null } } } as any), undefined);
 });
 
-test("Task Manager weekly: posts already in Tasks (same name and date) and repeats are left out", () => {
+test("Task Manager weekly: posts already in Tasks under the same name, and repeats, are left out", () => {
   const out = dropExisting(
-    [{ name: "FAQ carousel", due: "2026-12-16" }, { name: "faq  CAROUSEL!", due: "2026-12-16" }, { name: "FAQ carousel", due: "2026-12-17" }, { name: "Reel", due: "2026-12-14" }],
-    [{ name: "FAQ carousel", due: "2026-12-16" }],
+    [{ name: "FAQ carousel", due: "2026-12-23" }, { name: "Reel", due: "2026-12-21" }, { name: "reel!", due: "2026-12-21" }],
+    [{ name: "faq  CAROUSEL", due: "2026-12-18" }],
   );
-  assert.deepStrictEqual(out, [{ name: "FAQ carousel", due: "2026-12-17" }, { name: "Reel", due: "2026-12-14" }]);
+  assert.deepStrictEqual(out, [{ name: "Reel", due: "2026-12-21" }]);
 });
 
 // --- the run -----------------------------------------------------------------
@@ -196,17 +207,17 @@ test("Task Manager weekly: nothing happens before Sunday 18:00, or on other days
   assert.strictEqual(log.urls.length, 0);
 });
 
-test("Task Manager weekly: Sunday evening offers next week's new posts on one list with the calendar's defaults -- writing nothing, once", async (t) => {
-  const log = mockFetch(t, { existing: [existingTask("FAQ carousel", "2026-12-16")] });
+test("Task Manager weekly: Sunday evening offers the posts to prepare this week on one list, due Friday, with the calendar's defaults -- writing nothing, once", async (t) => {
+  const log = mockFetch(t, { existing: [existingTask("FAQ carousel", "2026-12-23")] });
   const { env, works } = fakeEnv();
   await maybeRunWeeklyCalendarCheck(env, SUNDAY_EVENING);
   assert.strictEqual(log.googleWrites, 0, "the calendar is only read");
   const list = log.sends.at(-1)!;
   assert.strictEqual(list.message_thread_id, TASKS_TOPIC);
-  assert.match(list.text, /Sunday calendar check:\* 2 new posts for next week from 1 calendar\./);
-  assert.match(list.text, /Save all 2 tasks\?/);
-  assert.match(list.text, /1\. Morning routine reel · Mon, 14 Dec 2026 · Client work · Medium\n2\. Weekend breakfast · Sun, 20 Dec 2026 · Client work · Medium/);
-  assert.ok(!/Already posted|FAQ carousel|Christmas countdown|Evergreen/.test(list.text), "outside the week, already in Tasks, or undated: left out");
+  assert.match(list.text, /Sunday calendar check:\* 2 posts going out Mon 21 Dec – Sun 27 Dec to prepare this week, all due Fri 18 Dec, from 1 calendar\./);
+  assert.match(list.text, /Save all 2 tasks\?\*\nAll due Fri, 18 Dec 2026\./);
+  assert.match(list.text, /1\. Morning routine reel · Posts Mon 21 Dec · Client work · Medium\n2\. Weekend breakfast · Posts Sun 27 Dec · Client work · Medium/);
+  assert.ok(!/this week \(already|FAQ carousel|New year|Evergreen/.test(list.text), "outside the posting week, already in Tasks, or undated: left out");
   const work = [...works.values()][0]!;
   assert.deepStrictEqual(buttonsOf(list), [`taskcard:${work.workId}:bulkok`, `taskcard:${work.workId}:bulkback`, `taskcard:${work.workId}:cancel`]);
   assert.strictEqual(work.actionName, "import_tasks");
@@ -225,7 +236,12 @@ test("Task Manager weekly: ✅ Save all writes the offered posts with each calen
   const after = await handleTaskCardTap(env, work, true, "bulkok");
   const written = taskWrites(log);
   assert.deepStrictEqual(written.map((w) => w.properties["Task name"].title[0].text.content), ["Morning routine reel", "FAQ carousel", "Weekend breakfast"]);
+  assert.deepStrictEqual(
+    written.map((w) => w.properties.Notes.rich_text[0].text.content),
+    ["Posts Mon 21 Dec", "Posts Wed 23 Dec", "Posts Sun 27 Dec"],
+  );
   for (const w of written) {
+    assert.deepStrictEqual(w.properties.Due, { date: { start: "2026-12-18" } }, "every one due the Friday of the preparation week");
     assert.deepStrictEqual(w.properties.Category, { select: { name: "Client work" } });
     assert.deepStrictEqual(w.properties.Priority, { select: { name: "Medium" } });
   }
@@ -239,7 +255,7 @@ test("Task Manager weekly: ⏭ Go through them shows the first post's card; ❌ 
   await maybeRunWeeklyCalendarCheck(env, SUNDAY_EVENING);
   let work = [...works.values()][0]!;
   work = await handleTaskCardTap(env, work, false, "bulkback");
-  assert.match(log.sends.at(-1)!.text, /New task — draft[\s\S]*Morning routine reel[\s\S]*Category: Client work/);
+  assert.match(log.sends.at(-1)!.text, /New task — draft[\s\S]*Morning routine reel[\s\S]*Due: Fri, 18 Dec 2026[\s\S]*Category: Client work[\s\S]*Comments: Posts Mon 21 Dec/);
   assert.ok(buttonsOf(log.sends.at(-1)!).includes(`taskcard:${work.workId}:saveall`), "⏩ Save all remaining is still there");
   work = await handleTaskCardTap(env, work, false, "edit");
   work = await handleTaskCardTap(env, work, false, "cancel");
@@ -260,7 +276,7 @@ test("Task Manager weekly: no new posts says so, naming a calendar it couldn't r
   const log = mockFetch(t, { list: [calendarRow("https://example.com/not-a-sheet")] });
   const { env, works } = fakeEnv();
   await maybeRunWeeklyCalendarCheck(env, SUNDAY_EVENING);
-  assert.match(log.sends.at(-1)!.text, /no new posts for next week[\s\S]*Couldn't read: ReadyTOM \(not a Google Sheet or Doc link\)/);
+  assert.match(log.sends.at(-1)!.text, /no new posts for the week of Mon 21 Dec – Sun 27 Dec[\s\S]*Couldn't read: ReadyTOM \(not a Google Sheet or Doc link\)/);
   assert.strictEqual(works.size, 0, "no Work is started");
 });
 

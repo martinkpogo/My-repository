@@ -804,11 +804,12 @@ async function sendBulkList(env: Env, state: WorkState, pending: PendingTask & {
   const tasks: TaskDraft[] = [pending, ...remainingDrafts(queue)];
   const shared = queue.sameForAll.values;
   const sharedLine = weekly
-    ? "Category and priority are each calendar's defaults in Notion (Weekly calendars). Comments: none."
+    ? `All due ${pending.due ? formatDate(pending.due) : "with no date"}. Category and priority are each calendar's defaults (Notion: Weekly calendars).`
     : `Priority: ${shared.priority ?? "none"} · Category: ${shared.category ? escapeTelegramMarkdown(shared.category) : "none"} · Comments: ${shared.notes ? escapeTelegramMarkdown(shared.notes) : "none"}`;
   const lines = tasks.map((t, i) => {
-    const bits = [escapeTelegramMarkdown(t.name ?? ""), t.due ? formatDate(t.due) : "no date"];
-    if (weekly) bits.push(t.category ? escapeTelegramMarkdown(t.category) : "no category", t.priority ?? "no priority");
+    const bits = weekly
+      ? [escapeTelegramMarkdown(t.name ?? ""), t.notes ? escapeTelegramMarkdown(t.notes) : "no posting date", t.category ? escapeTelegramMarkdown(t.category) : "no category", t.priority ?? "no priority"]
+      : [escapeTelegramMarkdown(t.name ?? ""), t.due ? formatDate(t.due) : "no date"];
     return `${i + 1}. ${bits.join(" · ")}`;
   });
   const message = [`*Save all ${tasks.length} task${tasks.length === 1 ? "" : "s"}?*`, sharedLine, "", ...lines, "", "Nothing is saved until you tap ✅ Save all."].join("\n");
