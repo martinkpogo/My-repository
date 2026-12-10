@@ -241,12 +241,12 @@ test("Task Manager S3b: each task is saved only on its own ✅; 'All:' answers a
   state = await tap(state, "pri_Medium_all");
   state = await tap(state, "cat_1_all");
   state = await handleTaskFieldReply(fakeEnv(), state, "use the new logo", NOW);
-  assert.match(log.sends.at(-1)!.text, /New task — draft[\s\S]*Priority: Medium[\s\S]*Category: Freelance[\s\S]*Comments: use the new logo/);
+  assert.match(log.sends.at(-1)!.text, /New task — draft[\s\S]*Priority: Medium[\s\S]*Category: ENIG[\s\S]*Comments: use the new logo/);
   assert.ok(buttonsOf(log.sends.at(-1)!).includes("taskcard:w1:reject"));
   assert.strictEqual(taskWrites(log).length, 0, "nothing before ✅");
   state = await tap(state, "approve");
   assert.strictEqual(taskWrites(log).length, 1);
-  assert.deepStrictEqual(taskWrites(log)[0]!.body.properties.Category, { select: { name: "Freelance" } });
+  assert.deepStrictEqual(taskWrites(log)[0]!.body.properties.Category, { select: { name: "ENIG" } });
   // Task 2: only comments are asked now, in the same message as the save note and the task header.
   assert.match(log.sends.at(-1)!.text, /✅ Saved: Instagram: Behind the scenes reel\n\*Task 2 of 3:\* LinkedIn: Case study carousel[^\n]*\n\nAny comments\?/);
   state = await tap(state, "notes_skip");
@@ -260,7 +260,7 @@ test("Task Manager S3b: each task is saved only on its own ✅; 'All:' answers a
   assert.strictEqual(taskWrites(log).length, 2);
   // The "All:" answers given on task 1 reached task 3 without being asked again.
   assert.deepStrictEqual(taskWrites(log)[1]!.body.properties.Priority, { select: { name: "Medium" } });
-  assert.deepStrictEqual(taskWrites(log)[1]!.body.properties.Category, { select: { name: "Freelance" } });
+  assert.deepStrictEqual(taskWrites(log)[1]!.body.properties.Category, { select: { name: "ENIG" } });
   assert.match(log.sends.at(-1)!.text, /Done\. Saved 2 of 3 tasks\./);
   assert.strictEqual(state.stage, "complete");
   assert.strictEqual(state.operations?.importQueue, undefined);
@@ -367,7 +367,7 @@ test("Task Manager S3c: ⏩ shows every task and the shared details on one list,
   let state = await tap(s0, "saveall");
   const list = log.sends.at(-1)!;
   assert.match(list.text, /Save all 3 tasks\?/);
-  assert.match(list.text, /Priority: High · Category: Client work · Comments: none/);
+  assert.match(list.text, /Priority: High · Category: Admin & follow-up · Comments: none/);
   assert.match(list.text, /\*Wed 9 Dec\*\n• Instagram · Behind the scenes reel\n\n\*Thu 10 Dec\*\n• LinkedIn · Case study carousel\n\n\*Wed 30 Dec\*\n• Instagram · Year in review/);
   assert.deepStrictEqual(buttonsOf(list), ["taskcard:w1:bulkok", "taskcard:w1:bulkback"]);
   assert.strictEqual(taskWrites(log).length, 0, "nothing before ✅ Save all");
@@ -387,7 +387,7 @@ test("Task Manager S3c: ✅ Save all writes each task once with the shared detai
   );
   for (const w of written) {
     assert.deepStrictEqual(w.body.properties.Priority, { select: { name: "High" } });
-    assert.deepStrictEqual(w.body.properties.Category, { select: { name: "Client work" } });
+    assert.deepStrictEqual(w.body.properties.Category, { select: { name: "Admin & follow-up" } });
     assert.strictEqual(w.body.properties.Notes, undefined);
   }
   assert.deepStrictEqual(written[2]!.body.properties.Due, { date: { start: "2026-12-30" } });
