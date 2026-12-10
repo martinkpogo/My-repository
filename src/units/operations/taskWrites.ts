@@ -39,7 +39,7 @@ const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "frida
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const PRIORITIES = ["High", "Medium", "Low"] as const;
 /** The Tasks database's Category options (Martin, 2026-12-08). */
-export const TASK_CATEGORIES = ["Africon", "Freelance", "Client work", "Admin & follow-up", "Personal", "ENIG"] as const;
+export const TASK_CATEGORIES = ["Africon", "ENIG", "Admin & follow-up", "Personal"] as const;
 /** The order the guided add asks in. */
 const FIELD_ORDER: TaskField[] = ["name", "due", "priority", "category", "notes"];
 const COMMAND_WORD = /^\s*(?:add|new task|new|todo|to-do|task)\b[\s:,\-–—]*/i;
@@ -186,11 +186,10 @@ export function extractQuoted(text: string): { quoted?: string; rest: string } {
 export function parseCategory(text: string): { category?: string; rest: string } {
   const rules: [RegExp, string][] = [
     [/\bafricon\b/i, "Africon"],
-    [/\bfreelance\b/i, "Freelance"],
-    [/\bclient(?:\s+work)?\b/i, "Client work"],
     [/\b(?:admin(?:\s*(?:&|and|\/)\s*follow[\s-]?up)?|follow[\s-]?up)\b/i, "Admin & follow-up"],
     [/\bpersonal\b/i, "Personal"],
-    [/\benig\b/i, "ENIG"],
+    // ENIG is all of Martin's business work, the Yedent/ReadyTOM subcontract included (Martin, 2026-12-10).
+    [/\b(?:enig|freelance|client(?:\s+work)?)\b/i, "ENIG"],
   ];
   for (const [rule, category] of rules) {
     const m = text.match(rule);
@@ -372,8 +371,8 @@ function questionFor(field: TaskField, workId: string, forAll = false): { text: 
     due: [[b("No date for all", "due_none_all")]],
     priority: [[b("All: High", "pri_High_all"), b("All: Medium", "pri_Medium_all"), b("All: Low", "pri_Low_all")], [b("Skip for all", "pri_skip_all")]],
     category: [
-      [b("All: Africon", "cat_0_all"), b("All: Freelance", "cat_1_all"), b("All: Client work", "cat_2_all")],
-      [b("All: Admin & follow-up", "cat_3_all"), b("All: Personal", "cat_4_all"), b("All: ENIG", "cat_5_all")],
+      [b("All: Africon", "cat_0_all"), b("All: ENIG", "cat_1_all")],
+      [b("All: Admin & follow-up", "cat_2_all"), b("All: Personal", "cat_3_all")],
       [b("Skip for all", "cat_skip_all")],
     ],
     notes: [[b("Skip for all", "notes_skip_all")]],
@@ -397,8 +396,8 @@ function questionForOne(field: TaskField, workId: string, b: (text: string, valu
       return {
         text: "Which category?",
         buttons: [
-          [b("Africon", "cat_0"), b("Freelance", "cat_1"), b("Client work", "cat_2")],
-          [b("Admin & follow-up", "cat_3"), b("Personal", "cat_4"), b("ENIG", "cat_5")],
+          [b("Africon", "cat_0"), b("ENIG", "cat_1")],
+          [b("Admin & follow-up", "cat_2"), b("Personal", "cat_3")],
           [b("Skip", "cat_skip")],
           cancelRow(workId),
         ],
@@ -1212,6 +1211,8 @@ export async function handleHandOffRequest(env: Env, state: WorkState, text: str
     return stop(env, state, "I couldn't read that task just now, so nothing was started. Please try again shortly.");
   }
   if (row.status === "Done" || row.status === "Archived") return stop(env, state, `${escapeTelegramMarkdown(shortLabel(row.name))} is already ${row.status.toLowerCase()}. Nothing was started.`);
+  // Only ENIG business work is handed to another Unit (Martin, 2026-12-10); Africon, admin and personal tasks stay here.
+  if (row.category !== "ENIG") return stop(env, state, `${escapeTelegramMarkdown(shortLabel(row.name))} isn't an ENIG task, and only ENIG business work can be handed to another Unit. Change its category to ENIG first if it is. Nothing was started.`);
   operationsOf(state).handOff = {
     pageId: entry.id,
     name: row.name,

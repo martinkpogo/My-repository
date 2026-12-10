@@ -249,7 +249,7 @@ export async function maybeSendWrapUp(env: Env, now: Date = new Date()): Promise
 
 // --- the Sunday coaching note ------------------------------------------------------
 
-/** "Freelance 5 · ENIG 1" for the Done tasks. Pure. */
+/** "Africon 5 · ENIG 1" for the Done tasks. Pure. */
 export function categorySplit(done: OpenTask[]): string {
   const counts = new Map<string, number>();
   for (const t of done) counts.set(t.category ?? "No category", (counts.get(t.category ?? "No category") ?? 0) + 1);

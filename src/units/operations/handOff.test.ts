@@ -32,7 +32,7 @@ test("Task Manager hand-off: text with contact details or company names is refus
   assert.match(handOffBlockReason("Call 0244 123 456 on Friday")!, /phone number/);
 });
 
-function setup(t: any, row = { id: "p-1", name: "Draft the portfolio case study outline", status: "Not started", due: "2026-12-12" as string | undefined, notes: "" }) {
+function setup(t: any, row = { id: "p-1", name: "Draft the portfolio case study outline", status: "Not started", due: "2026-12-12" as string | undefined, notes: "", category: "ENIG" as string }) {
   const store = new Map<string, string>([
     [`governance:${TASK_MANAGER_DEFINITION_PAGE_ID}`, "task_manager:\n  purpose: test"],
     [LIST_NUMBERS_KEY, JSON.stringify([{ n: 1, id: "p-1", name: row.name }])],
@@ -73,6 +73,7 @@ function setup(t: any, row = { id: "p-1", name: "Draft the portfolio case study 
           Status: { status: { name: row.status } },
           Due: { date: row.due ? { start: row.due } : null },
           Priority: { select: null },
+          Category: { select: { name: row.category } },
           Notes: { rich_text: row.notes ? [{ plain_text: row.notes }] : [] },
         },
       });
@@ -137,7 +138,7 @@ test("Task Manager hand-off: 'Other…' lists every Hat Workspace can start; ❌
 });
 
 test("Task Manager hand-off: an outbound task is suggested to the Lead Generation Specialist, and a Hat can be named directly", async (t) => {
-  const { env, log, work } = setup(t, { id: "p-1", name: "Find new leads for outbound outreach", status: "Not started", due: undefined, notes: "" });
+  const { env, log, work } = setup(t, { id: "p-1", name: "Find new leads for outbound outreach", status: "Not started", due: undefined, notes: "", category: "ENIG" });
   await handleHandOffRequest(env, { ...work }, "hand 1", NOW);
   assert.match(log.sends.at(-1).text, /1\. Sales — Lead Generation Specialist: finding and preparing leads/);
   const named = setup(t);
@@ -148,7 +149,7 @@ test("Task Manager hand-off: an outbound task is suggested to the Lead Generatio
 });
 
 test("Task Manager hand-off: text with a company name has no ▶ until it is edited", async (t) => {
-  const { env, log, work } = setup(t, { id: "p-1", name: "Pitch deck for Acme Foods Ltd", status: "Not started", due: undefined, notes: "" });
+  const { env, log, work } = setup(t, { id: "p-1", name: "Pitch deck for Acme Foods Ltd", status: "Not started", due: undefined, notes: "", category: "ENIG" });
   let state = await handleHandOffRequest(env, work, "hand 1 to Business Development", NOW);
   assert.match(log.sends.at(-1).text, /⛔ That text contains a company name/);
   assert.deepStrictEqual(labels(log.sends.at(-1)), ["✏️ Edit text", "❌ Cancel"]);
@@ -174,10 +175,19 @@ test("Task Manager hand-off: Sales, an unknown name, a missing number and a clos
     assert.strictEqual(state.stage, "cancelled", text);
     assert.match(log.sends.at(-1).text, pattern, text);
   }
-  const closed = setup(t, { id: "p-1", name: "Old task", status: "Done", due: undefined, notes: "" });
+  const closed = setup(t, { id: "p-1", name: "Old task", status: "Done", due: undefined, notes: "", category: "ENIG" });
   await handleHandOffRequest(closed.env, closed.work, "hand 1 to Marketing", NOW);
   assert.match(closed.log.sends.at(-1).text, /already done/);
   assert.strictEqual(log.dispatched.length + closed.log.dispatched.length, 0);
+});
+
+test("Task Manager hand-off: only ENIG tasks can be handed off; an Africon task is refused and nothing starts", async (t) => {
+  const africon = setup(t, { id: "p-1", name: "Prepare the monthly report", status: "Not started", due: undefined, notes: "", category: "Africon" });
+  const state = await handleHandOffRequest(africon.env, africon.work, "hand 1 to Marketing", NOW);
+  assert.strictEqual(state.stage, "cancelled");
+  assert.match(africon.log.sends.at(-1).text, /isn't an ENIG task/);
+  assert.strictEqual(africon.log.dispatched.length, 0);
+  assert.deepStrictEqual(africon.log.patches, []);
 });
 
 test("Task Manager hand-off: if Workspace can't start it, the task is untouched and ▶ can be tried again", async (t) => {

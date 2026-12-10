@@ -265,7 +265,7 @@ test("Task Manager S3a: the no-AI draft keeps his words as the name and finds th
     name: "Call printer about the Friday banner",
     due: "2026-12-09",
     priority: undefined,
-    category: "Client work",
+    category: "ENIG",
   });
   assert.deepStrictEqual(draftTaskByRules("add", TODAY), { name: undefined, due: undefined, priority: undefined, category: undefined });
 });
@@ -278,10 +278,10 @@ test("Task Manager S3a: quoted text is the exact name -- straight, curly and sin
   assert.deepStrictEqual(parseTaskChange('done: "Pay rent"', TODAY), { reference: "Pay rent", changes: { status: "Done" } });
 });
 
-test("Task Manager S3a: categories are matched loosely to the five options", () => {
+test("Task Manager S3a: categories are matched loosely to the four options", () => {
   assert.strictEqual(parseCategory("africon").category, "Africon");
-  assert.strictEqual(parseCategory("Freelance").category, "Freelance");
-  assert.strictEqual(parseCategory("client").category, "Client work");
+  assert.strictEqual(parseCategory("Freelance").category, "ENIG");
+  assert.strictEqual(parseCategory("client").category, "ENIG");
   assert.strictEqual(parseCategory("follow up").category, "Admin & follow-up");
   assert.strictEqual(parseCategory("admin").category, "Admin & follow-up");
   assert.strictEqual(parseCategory("personal").category, "Personal");
@@ -325,7 +325,7 @@ test("Task Manager S3a: a bare 'add' asks name, due date, priority, category and
   assert.match(card.text, /Name: Call the printer/);
   assert.match(card.text, /Due: Wed, 9 Dec 2026/);
   assert.match(card.text, /Priority: High/);
-  assert.match(card.text, /Category: Client work/);
+  assert.match(card.text, /Category: Admin & follow-up/);
   assert.match(card.text, /Comments: Ask about the banner size/);
   assert.deepStrictEqual(buttonsOf(card), ["taskcard:w1:approve", "taskcard:w1:edit", "taskcard:w1:reject"]);
   assert.strictEqual(state.stage, "awaiting_task_approval");
@@ -339,7 +339,7 @@ test("Task Manager S3a: details given up front are not asked again (AI blocked: 
   assert.match(log.sends.at(-1)!.text, /Which category\?/, "name, due and priority were already given");
   state = await reply(state, "freelance");
   state = await tap(state, "notes_skip");
-  assert.deepStrictEqual(state.operations?.pendingTask, { kind: "create", name: "send the invoice", due: "2026-12-11", priority: "High", category: "Freelance", notes: undefined });
+  assert.deepStrictEqual(state.operations?.pendingTask, { kind: "create", name: "send the invoice", due: "2026-12-11", priority: "High", category: "ENIG", notes: undefined });
 });
 
 test("Task Manager S3a: an answer that can't be read is asked again; skip words leave a detail empty", async (t) => {
@@ -393,7 +393,7 @@ test("Task Manager S3a: ✏️ on the final draft changes one detail and shows t
   state = await reply(state, "Friday");
   assert.match(log.sends.at(-1)!.text, /New task — draft/);
   assert.match(log.sends.at(-1)!.text, /Due: Fri, 11 Dec 2026/);
-  assert.match(log.sends.at(-1)!.text, /Category: Client work/, "the other details are kept");
+  assert.match(log.sends.at(-1)!.text, /Category: Admin & follow-up/, "the other details are kept");
   assert.strictEqual(state.operations?.pendingTask?.kind, "create");
   assert.strictEqual(writes(log).length, 0);
 });
@@ -402,7 +402,7 @@ test("Task Manager S3a: ✅ creates exactly the final draft -- name, due, priori
   const saved = {
     ...taskPage("new-page", "Call Kofi at Acme", "Not started", "2026-12-09", "High"),
   } as any;
-  saved.properties.Category = { select: { name: "Client work" } };
+  saved.properties.Category = { select: { name: "Admin & follow-up" } };
   saved.properties.Notes = { rich_text: [{ plain_text: "about the banner" }] };
   const { log, state: drafted } = await finalDraft(t, () => saved);
   const state = await tap(drafted, "approve");
@@ -413,7 +413,7 @@ test("Task Manager S3a: ✅ creates exactly the final draft -- name, due, priori
     Source: { select: { name: "Telegram" } },
     Due: { date: { start: "2026-12-09" } },
     Priority: { select: { name: "High" } },
-    Category: { select: { name: "Client work" } },
+    Category: { select: { name: "Admin & follow-up" } },
     Notes: { rich_text: [{ text: { content: "about the banner" } }] },
   });
   assert.strictEqual(state.stage, "complete");
