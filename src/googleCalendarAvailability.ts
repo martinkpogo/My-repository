@@ -135,9 +135,15 @@ function toRfc3339(instant: number): string {
 type ParsedFreeBusy = { ok: true; busy: TimeInterval[] } | { ok: false; reason: string };
 
 /**
- * Reads ONLY `calendars[*].busy` (inclusive start, exclusive end) from a
- * FreeBusy response. A per-calendar `errors` entry, or any structure that is
- * not the documented shape, is a failure -- never a silently empty calendar.
+ * Reads ONLY `calendars.primary.busy` (inclusive start, exclusive end) from
+ * a FreeBusy response, and fails closed on anything else:
+ * - the exact requested `primary` entry must be present -- an unrelated
+ *   calendar key is never accepted as a substitute for it;
+ * - a per-calendar `errors` entry or any non-document structure fails;
+ * - both timestamps must parse AND `end` must be strictly after `start` --
+ *   zero-length or reversed intervals reject the whole response instead of
+ *   being silently dropped later, which would turn malformed busy data into
+ *   apparent free time.
  */
 function parseFreeBusyResponse(payload: unknown): ParsedFreeBusy {
   if (typeof payload !== "object" || payload === null) return { ok: false, reason: "not an object" };
@@ -145,25 +151,24 @@ function parseFreeBusyResponse(payload: unknown): ParsedFreeBusy {
   if (typeof calendars !== "object" || calendars === null || Array.isArray(calendars)) {
     return { ok: false, reason: "missing calendars" };
   }
-  const entries = Object.values(calendars as Record<string, unknown>);
-  if (entries.length === 0) return { ok: false, reason: "empty calendars" };
+  const primary = (calendars as Record<string, unknown>)["primary"];
+  if (primary === undefined) return { ok: false, reason: "missing primary calendar" };
+  if (typeof primary !== "object" || primary === null) return { ok: false, reason: "malformed primary entry" };
+  const { errors, busy: entryBusy } = primary as { errors?: unknown; busy?: unknown };
+  if (Array.isArray(errors) && errors.length > 0) {
+    const first = errors[0] as { reason?: unknown };
+    const reason = typeof first?.reason === "string" ? first.reason : "unknown";
+    return { ok: false, reason: `calendar error (${reason})` };
+  }
+  if (!Array.isArray(entryBusy)) return { ok: false, reason: "missing busy list" };
   const busy: TimeInterval[] = [];
-  for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) return { ok: false, reason: "malformed calendar entry" };
-    const { errors, busy: entryBusy } = entry as { errors?: unknown; busy?: unknown };
-    if (Array.isArray(errors) && errors.length > 0) {
-      const first = errors[0] as { reason?: unknown };
-      const reason = typeof first?.reason === "string" ? first.reason : "unknown";
-      return { ok: false, reason: `calendar error (${reason})` };
-    }
-    if (!Array.isArray(entryBusy)) return { ok: false, reason: "missing busy list" };
-    for (const item of entryBusy) {
-      if (typeof item !== "object" || item === null) return { ok: false, reason: "malformed busy interval" };
-      const start = Date.parse(String((item as { start?: unknown }).start));
-      const end = Date.parse(String((item as { end?: unknown }).end));
-      if (!Number.isFinite(start) || !Number.isFinite(end)) return { ok: false, reason: "unparseable busy interval" };
-      busy.push({ start, end });
-    }
+  for (const item of entryBusy) {
+    if (typeof item !== "object" || item === null) return { ok: false, reason: "malformed busy interval" };
+    const start = Date.parse(String((item as { start?: unknown }).start));
+    const end = Date.parse(String((item as { end?: unknown }).end));
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return { ok: false, reason: "unparseable busy interval" };
+    if (end <= start) return { ok: false, reason: "busy interval out of order (end must be after start)" };
+    busy.push({ start, end });
   }
   return { ok: true, busy };
 }

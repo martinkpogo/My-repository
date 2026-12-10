@@ -346,6 +346,113 @@ test("Calendar Availability: treats a malformed FreeBusy response as incomplete"
   if (result.status === "incomplete") assert.match(result.reason, /Unexpected Calendar free\/busy response/);
 });
 
+test("Calendar Availability: accepts a valid response containing the requested primary calendar", async (t) => {
+  const { env, kv } = createFakeEnv();
+  await seedAccount(kv, "one@example.com", FULL_SCOPE);
+  mockFetch(
+    t,
+    () =>
+      new Response(
+        JSON.stringify({
+          kind: "calendar#freeBusyResponse",
+          calendars: { primary: { busy: [{ start: "2026-12-10T09:00:00.000Z", end: "2026-12-10T10:00:00.000Z" }] } },
+        }),
+        { status: 200 },
+      ),
+  );
+  const result = await getCalendarAvailability(env, WINDOW);
+  assert.strictEqual(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.deepStrictEqual(result.busyIntervals, [
+    { start: AT("2026-12-10T09:00:00.000Z"), end: AT("2026-12-10T10:00:00.000Z") },
+  ]);
+});
+
+test("Calendar Availability: returns incomplete when the response is missing the primary calendar", async (t) => {
+  const { env, kv } = createFakeEnv();
+  await seedAccount(kv, "one@example.com", FULL_SCOPE);
+  mockFetch(t, () => new Response(JSON.stringify({ calendars: {} }), { status: 200 }));
+  const result = await getCalendarAvailability(env, WINDOW);
+  assert.notStrictEqual(result.status, "complete", "a response without primary must never be complete");
+  assert.strictEqual(result.status, "incomplete");
+  if (result.status === "incomplete") assert.match(result.reason, /missing primary calendar/);
+});
+
+test("Calendar Availability: rejects a substituted calendar key instead of primary", async (t) => {
+  const { env, kv } = createFakeEnv();
+  await seedAccount(kv, "one@example.com", FULL_SCOPE);
+  mockFetch(
+    t,
+    () =>
+      new Response(
+        JSON.stringify({
+          calendars: {
+            "someone@example.com": { busy: [{ start: "2026-12-10T09:00:00.000Z", end: "2026-12-10T10:00:00.000Z" }] },
+          },
+        }),
+        { status: 200 },
+      ),
+  );
+  const result = await getCalendarAvailability(env, WINDOW);
+  assert.notStrictEqual(result.status, "complete", "an unrelated calendar key must never substitute for primary");
+  assert.strictEqual(result.status, "incomplete");
+  if (result.status === "incomplete") assert.match(result.reason, /missing primary calendar/);
+});
+
+test("Calendar Availability: rejects a zero-length busy interval as incomplete", async (t) => {
+  const { env, kv } = createFakeEnv();
+  await seedAccount(kv, "one@example.com", FULL_SCOPE);
+  mockFetch(t, () => okFreeBusy([{ start: "2026-12-10T10:00:00.000Z", end: "2026-12-10T10:00:00.000Z" }]));
+  const result = await getCalendarAvailability(env, WINDOW);
+  assert.notStrictEqual(result.status, "complete", "a zero-length interval must never be dropped into free time");
+  assert.strictEqual(result.status, "incomplete");
+  if (result.status === "incomplete") assert.match(result.reason, /end must be after start/);
+});
+
+test("Calendar Availability: rejects a reversed busy interval as incomplete", async (t) => {
+  const { env, kv } = createFakeEnv();
+  await seedAccount(kv, "one@example.com", FULL_SCOPE);
+  mockFetch(t, () => okFreeBusy([{ start: "2026-12-10T11:00:00.000Z", end: "2026-12-10T09:00:00.000Z" }]));
+  const result = await getCalendarAvailability(env, WINDOW);
+  assert.notStrictEqual(result.status, "complete", "a reversed interval must never be dropped into free time");
+  assert.strictEqual(result.status, "incomplete");
+  if (result.status === "incomplete") assert.match(result.reason, /end must be after start/);
+});
+
+test("Calendar Availability: valid primary intervals still merge and clip into busy and free results", async (t) => {
+  const { env, kv } = createFakeEnv();
+  await seedAccount(kv, "one@example.com", FULL_SCOPE);
+  mockFetch(
+    t,
+    () =>
+      new Response(
+        JSON.stringify({
+          calendars: {
+            primary: {
+              busy: [
+                { start: "2026-12-10T09:00:00.000Z", end: "2026-12-10T10:30:00.000Z" },
+                { start: "2026-12-10T10:00:00.000Z", end: "2026-12-10T11:00:00.000Z" },
+                { start: "2026-12-10T23:00:00.000Z", end: "2026-12-11T02:00:00.000Z" },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      ),
+  );
+  const result = await getCalendarAvailability(env, WINDOW);
+  assert.strictEqual(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.deepStrictEqual(result.busyIntervals, [
+    { start: AT("2026-12-10T09:00:00.000Z"), end: AT("2026-12-10T11:00:00.000Z") },
+    { start: AT("2026-12-10T23:00:00.000Z"), end: DAY_END },
+  ]);
+  assert.deepStrictEqual(result.freeIntervals, [
+    { start: DAY_START, end: AT("2026-12-10T09:00:00.000Z") },
+    { start: AT("2026-12-10T11:00:00.000Z"), end: AT("2026-12-10T23:00:00.000Z") },
+  ]);
+});
+
 test("Calendar Availability: rejects busy intervals with unparseable timestamps as incomplete", async (t) => {
   const { env, kv } = createFakeEnv();
   await seedAccount(kv, "one@example.com", FULL_SCOPE);
