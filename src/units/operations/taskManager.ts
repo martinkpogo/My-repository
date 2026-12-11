@@ -32,6 +32,14 @@ export interface OpenTask {
   status: string;
   /** "YYYY-MM-DD", or undefined when the task has no due date. */
   due?: string;
+  /**
+   * The Due value exactly as stored, set only when it carries a time
+   * ("2026-12-11T15:30:00.000+00:00"). Date-only Dues leave it unset, so
+   * every existing date-based reader, formatter and ordering is unchanged;
+   * ranking that must not lose the time reads this instead of `due`
+   * (Stage 2A: "preserve the full Due date-time").
+   */
+  dueAt?: string;
   priority?: string;
   /** The task's comments (Notes), e.g. "Posts Wed 23 Dec" on a Sunday-check task. */
   notes?: string;
@@ -75,11 +83,15 @@ function addDays(isoDate: string, days: number): string {
 export function toOpenTask(page: NotionPage): OpenTask {
   const props = page.properties ?? {};
   const dueStart: unknown = props["Due"]?.date?.start;
+  const due = typeof dueStart === "string" && dueStart.length >= 10 ? dueStart.slice(0, 10) : undefined;
+  // A time-bearing Due keeps its full value alongside the date part (Stage 2A).
+  const dueAt = typeof dueStart === "string" && dueStart.length > 10 ? dueStart : undefined;
   return {
     id: page.id,
     name: plainText(props["Task name"]).trim() || "(untitled task)",
     status: props["Status"]?.status?.name ?? "",
-    due: typeof dueStart === "string" && dueStart.length >= 10 ? dueStart.slice(0, 10) : undefined,
+    due,
+    ...(dueAt ? { dueAt } : {}),
     priority: props["Priority"]?.select?.name || undefined,
     ...(plainText(props["Notes"]).trim() ? { notes: plainText(props["Notes"]).trim() } : {}),
     ...(props["Category"]?.select?.name ? { category: props["Category"].select.name } : {}),
@@ -87,7 +99,8 @@ export function toOpenTask(page: NotionPage): OpenTask {
   };
 }
 
-const PRIORITY_ORDER: Record<string, number> = { High: 0, Medium: 1, Low: 2 };
+/** Explicit priority rank for ordering (High first); shared with the Coach day plan. */
+export const PRIORITY_ORDER: Record<string, number> = { High: 0, Medium: 1, Low: 2 };
 
 function compareTasks(a: OpenTask, b: OpenTask): number {
   const byDue = (a.due ?? "9999-12-31").localeCompare(b.due ?? "9999-12-31");

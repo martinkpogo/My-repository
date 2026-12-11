@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert";
 import type { Env } from "../../types";
-import { formatOpenTasks, listOpenTasks, localDate, toOpenTask, type OpenTask } from "./taskManager";
+import { formatOpenTasks, listOpenTasks, localDate, rankByRules, toOpenTask, type OpenTask } from "./taskManager";
 import { operationsManifest } from "./operationsManifest";
 import { findUnitManifest } from "../registry";
 import { resolveStreamForThread } from "../../sessionRouting";
@@ -206,11 +206,13 @@ test("Task Manager S1: task names are escaped for Telegram Markdown", () => {
 });
 
 test("Task Manager S1: a Notion row is read from Task name, Status, Due and Priority", () => {
+  // Stage 2A: a time-bearing Due keeps its full value in dueAt; `due` stays the date.
   assert.deepStrictEqual(toOpenTask(taskPage("Call bank", "In progress", "2026-12-09T10:00:00.000+00:00", "High") as any), {
     id: "page-Call bank",
     name: "Call bank",
     status: "In progress",
     due: "2026-12-09",
+    dueAt: "2026-12-09T10:00:00.000+00:00",
     priority: "High",
   });
   assert.deepStrictEqual(toOpenTask({ id: "x", url: "", properties: {} } as any), { id: "x", name: "(untitled task)", status: "", due: undefined, priority: undefined });
@@ -280,4 +282,29 @@ test("Task Manager S1: the Operations stream still refuses interactive requests"
   assert.strictEqual(log.telegramSends.length, 1);
   assert.match(log.telegramSends[0].text, /reserved for background operational telemetry/);
   assert.strictEqual(log.urls.filter((u) => u.includes("api.notion.com")).length, 0);
+});
+
+// --- Stage 2A: the full Due date-time ------------------------------------------
+
+test("Stage 2A: a date-only Due keeps its date and carries no dueAt", () => {
+  const row = toOpenTask(taskPage("Pay invoice", "Not started", "2026-12-15") as any);
+  assert.strictEqual(row.due, "2026-12-15");
+  assert.ok(!("dueAt" in row), "date-only rows add no field, so every existing reader and formatter is untouched");
+});
+
+test("Stage 2A: a time-bearing Due keeps its full value in dueAt and the date in due", () => {
+  const row = toOpenTask(taskPage("Call the bank", "Not started", "2026-12-11T15:30:00.000+00:00") as any);
+  assert.strictEqual(row.due, "2026-12-11");
+  assert.strictEqual(row.dueAt, "2026-12-11T15:30:00.000+00:00", "the stored date-time is never truncated");
+  assert.strictEqual(toOpenTask(taskPage("No date", "Not started") as any).dueAt, undefined);
+});
+
+test("Stage 2A: the open-task list and the fixed-rule order still use the date part alone", () => {
+  const late = toOpenTask(taskPage("Late with a time", "Not started", "2026-12-09T23:00:00.000+00:00") as any);
+  const later = toOpenTask(taskPage("Later", "Not started", "2026-12-15") as any);
+  const text = formatOpenTasks([later, late], "2026-12-11");
+  assert.ok(text.indexOf("Late with a time") < text.indexOf("Later"), "overdue is grouped first, ordered by date only");
+  assert.match(text, /Wed 9 Dec/, "the overdue line still shows the date");
+  assert.ok(!text.includes("23:00"), "the Due time is never rendered in the list");
+  assert.deepStrictEqual(rankByRules([later, late], "2026-12-11").map((x) => x.name), ["Late with a time", "Later"]);
 });

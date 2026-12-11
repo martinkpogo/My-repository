@@ -7,7 +7,13 @@ import { queryDataSource } from "../../notion";
 import { getSessionStub, newWorkId, setActiveWorkId } from "../../sessionRouting";
 import { sendMessage } from "../../telegram";
 import { escapeTelegramMarkdown } from "../../runtime/workStatus";
-import { localDate, rankByRules, taskTimeZone, toOpenTask, type OpenTask } from "./taskManager";
+import {
+  computeFreeIntervals,
+  getCalendarAvailability,
+  type CalendarAvailabilityResult,
+  type TimeInterval,
+} from "../../googleCalendarAvailability";
+import { localDate, PRIORITY_ORDER, rankByRules, ruleReason, taskTimeZone, toOpenTask, type OpenTask } from "./taskManager";
 import { shortLabel } from "./taskListFormat";
 import { localDayAndHour } from "./weeklyCalendars";
 import { OFFER_NUDGES, TASK_MANAGER_HAT_NAME } from "./taskManagerNames";
@@ -86,13 +92,191 @@ function nudgeItem(f: { task: OpenTask }, n: number, acts: NudgeAct[]): NudgeIte
   return { n, pageId: f.task.id!, name: f.task.name, before: { status: f.task.status, due: f.task.due, priority: f.task.priority }, acts };
 }
 
-/** The 8am message and the tasks that carry buttons, or undefined when there is nothing to say. Pure. */
-export function morningPlan(open: OpenTask[], today: string): { text: string; items: NudgeItem[] } | undefined {
+// --- the calendar-aware day plan (Stage 2A) --------------------------------
+
+/**
+ * Africa/Accra is UTC+00:00 with no daylight saving, so a local day is the
+ * UTC day and the approved windows below are plain UTC instants (IA-3
+ * Stage 2A planning policy, Martin's approved brief).
+ */
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+/** A task's Category may map to exactly one approved planning category. */
+export type PlanningCategory = "ENIG" | "Africon" | "Personal";
+
+/** One category's permitted window for the day: `start` inclusive, `end` exclusive. */
+export interface PlanningWindow {
+  start: number;
+  end: number;
+}
+
+/**
+ * The fixed approved windows for the local day `date` in Africa/Accra:
+ * ENIG 00:00–04:00 (Admin & follow-ups belong to ENIG), Africon 09:00–17:00,
+ * Personal 17:00–00:00. The windows are disjoint, so no category can ever
+ * borrow another's time. Pure.
+ */
+export function planningWindows(date: string): Record<PlanningCategory, PlanningWindow> {
+  const dayStart = Date.parse(`${date}T00:00:00Z`);
+  return {
+    ENIG: { start: dayStart, end: dayStart + 4 * HOUR_MS },
+    Africon: { start: dayStart + 9 * HOUR_MS, end: dayStart + 17 * HOUR_MS },
+    Personal: { start: dayStart + 17 * HOUR_MS, end: dayStart + DAY_MS },
+  };
+}
+
+/**
+ * Maps a task's Category to its window ("Admin & follow-ups belong to ENIG").
+ * A category outside the approved table gets NO window: it is never
+ * scheduled and can never borrow another category's time. Pure.
+ */
+export function planningCategory(category: string | undefined): PlanningCategory | undefined {
+  if (category === "Africon") return "Africon";
+  if (category === "Personal") return "Personal";
+  if (category === "ENIG" || category === "Admin & follow-up") return "ENIG";
+  return undefined;
+}
+
+/**
+ * Tasks have no Estimate property in the Tasks schema, so every task plans
+ * at the approved 60-minute default. Duration and dependencies are never
+ * inferred from task names or Notes. (Stage 2A: "the 60-minute default".)
+ */
+export const DEFAULT_TASK_DURATION_MS = HOUR_MS;
+
+/** At most this many priorities in total, across all categories. */
+export const MAX_PLAN_PRIORITIES = 3;
+
+/** The approved fail-closed warning (exact wording, IA-3 Stage 2A). */
+export const CALENDAR_UNAVAILABLE_WARNING =
+  "Calendar unavailable — these priorities are based on task information, not confirmed free time.";
+
+/** The approved no-priority response (exact wording, IA-3 Stage 2A). */
+export const NO_PRIORITY_LINE = "No meaningful priority today. Keep your planned windows clear.";
+
+/**
+ * A task's due instant: the stored date-time when the Due carries one (full
+ * precision, never truncated to a date), else the end of its due date in
+ * Accra. Undefined when the task has no due date. Pure.
+ */
+function dueInstant(task: OpenTask): number | undefined {
+  if (task.dueAt) {
+    const at = Date.parse(task.dueAt);
+    if (Number.isFinite(at)) return at;
+  }
+  if (task.due) {
+    const at = Date.parse(`${task.due}T23:59:59.999Z`);
+    if (Number.isFinite(at)) return at;
+  }
+  return undefined;
+}
+
+/** Free milliseconds inside `window` after `busy` (busy may cross the window). Pure. */
+function freeWithin(window: PlanningWindow, busy: TimeInterval[]): number {
+  return computeFreeIntervals(window, busy).reduce((sum, interval) => sum + (interval.end - interval.start), 0);
+}
+
+/** "4h free" / "1h 30m free" / "45m free" for a derived availability duration. Pure. */
+export function formatFreeDuration(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours && rest) return `${hours}h ${rest}m free`;
+  if (hours) return `${hours}h free`;
+  return `${rest}m free`;
+}
+
+interface PlannedPriority {
+  task: OpenTask;
+  category: PlanningCategory;
+  dueAt: number;
+  /** The category's free time remaining when this task is chosen (complete Calendar only). */
+  free?: number;
+}
+
+/**
+ * The day's priorities from the approved ranking inputs only: full due
+ * date/time first, then explicit priority, then the category's actual free
+ * duration (complete Calendar only), then name for a stable order.
+ * Dependencies and estimates are never inferred -- the Tasks schema has
+ * neither structured source.
+ *
+ * Candidates are open tasks due on or before `today` in an approved
+ * category. A task is taken only while its OWN category window still has
+ * the 60-minute default free, and each taken task draws that down, so every
+ * listed priority fits the time the plan claims for it. At most
+ * MAX_PLAN_PRIORITIES in total across all categories.
+ *
+ * Fail-closed: with `incomplete` availability no interval may be claimed
+ * free -- the plan becomes task-only and carries the approved warning.
+ * Pure: `availability` is read-only input; nothing here stores, logs or
+ * sends Calendar data.
+ */
+export function buildPriorityPlan(open: OpenTask[], today: string, availability: CalendarAvailabilityResult): string {
+  const complete = availability.status === "complete";
+  const windows = planningWindows(today);
+  const free = new Map<PlanningCategory, number>();
+  if (complete) {
+    for (const category of ["ENIG", "Africon", "Personal"] as const) {
+      free.set(category, freeWithin(windows[category], availability.busyIntervals));
+    }
+  }
+  const candidates: PlannedPriority[] = [];
+  for (const task of open) {
+    const category = planningCategory(task.category);
+    const dueAt = dueInstant(task);
+    if (!category || dueAt === undefined || task.due === undefined || task.due > today) continue;
+    candidates.push({ task, category, dueAt, ...(complete ? { free: free.get(category)! } : {}) });
+  }
+  candidates.sort(
+    (a, b) =>
+      a.dueAt - b.dueAt ||
+      (PRIORITY_ORDER[a.task.priority ?? ""] ?? 3) - (PRIORITY_ORDER[b.task.priority ?? ""] ?? 3) ||
+      (b.free ?? 0) - (a.free ?? 0) ||
+      a.task.name.localeCompare(b.task.name),
+  );
+  const remaining = new Map(free);
+  const chosen: PlannedPriority[] = [];
+  for (const candidate of candidates) {
+    if (chosen.length >= MAX_PLAN_PRIORITIES) break;
+    if (complete) {
+      const left = remaining.get(candidate.category)!;
+      if (left < DEFAULT_TASK_DURATION_MS) continue; // Does not fit: never presented as schedulable.
+      chosen.push({ ...candidate, free: left });
+      remaining.set(candidate.category, left - DEFAULT_TASK_DURATION_MS);
+    } else {
+      chosen.push(candidate); // Task-only: no availability claim either way.
+    }
+  }
+  if (chosen.length === 0) {
+    return complete ? NO_PRIORITY_LINE : `${CALENDAR_UNAVAILABLE_WARNING}\n${NO_PRIORITY_LINE}`;
+  }
+  const heading = complete ? "🎯 *Priorities*" : `🎯 *Priorities*\n⚠️ ${CALENDAR_UNAVAILABLE_WARNING}`;
+  const lines = chosen.map(
+    (pick, i) =>
+      `${i + 1}. ${label(pick.task)} — ${escapeTelegramMarkdown(ruleReason(pick.task, today))}` +
+      (pick.free !== undefined ? ` (${pick.category} · ${formatFreeDuration(pick.free)})` : ""),
+  );
+  return [heading, ...lines].join("\n");
+}
+
+/**
+ * The 8am message and the tasks that carry buttons, or undefined when there
+ * is nothing to say. Pure. `priorities` is Stage 2A's calendar-aware block
+ * (from `buildPriorityPlan`); when given it sits directly under the heading.
+ */
+export function morningPlan(
+  open: OpenTask[],
+  today: string,
+  priorities?: string,
+): { text: string; items: NudgeItem[] } | undefined {
   if (open.length === 0) return undefined;
   const ranked = rankByRules(open, today);
   const dueToday = ranked.filter((t) => t.due === today);
   const flagged = slippingTasks(open, today);
   const lines = [`☀️ *Today — ${dayName(today)}*`];
+  if (priorities) lines.push("", priorities);
   if (dueToday.length) {
     const start = dueToday[0]!;
     lines.push("", `*Due today (${dueToday.length})*`, ...dueToday.slice(0, 6).map((t) => `• ${label(t)}${t === start ? " ← start here" : ""}`));
@@ -204,6 +388,22 @@ async function deliver(env: Env, to: { chatId: number; threadId: number }, text:
   }
 }
 
+/**
+ * The whole local day in Africa/Accra (the UTC day) as the availability
+ * window for the plan. Any helper failure fails closed to `incomplete`: the
+ * failure detail is deliberately NOT logged or returned, because it can
+ * carry an account identifier -- no Calendar detail leaves this function.
+ */
+async function dayAvailability(env: Env, date: string): Promise<CalendarAvailabilityResult> {
+  const dayStart = Date.parse(`${date}T00:00:00Z`);
+  try {
+    return await getCalendarAvailability(env, { timeMin: dayStart, timeMax: dayStart + DAY_MS });
+  } catch {
+    console.error("Morning plan: Calendar availability could not be read; sending task-only priorities");
+    return { status: "incomplete", reason: "Calendar availability could not be read." };
+  }
+}
+
 /** 08:00, Monday to Saturday, once. */
 export async function maybeSendMorningPlan(env: Env, now: Date = new Date()): Promise<void> {
   const to = target(env);
@@ -215,7 +415,9 @@ export async function maybeSendMorningPlan(env: Env, now: Date = new Date()): Pr
   if (!(await claim(env, `task_morning_plan:${today}`, now))) return;
   let plan: ReturnType<typeof morningPlan>;
   try {
-    plan = morningPlan(await readOpen(env), today);
+    const open = await readOpen(env);
+    const availability = await dayAvailability(env, today);
+    plan = morningPlan(open, today, buildPriorityPlan(open, today, availability));
   } catch (err) {
     console.error("Morning plan: Tasks could not be read", err);
     return;
