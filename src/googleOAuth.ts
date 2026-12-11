@@ -18,6 +18,15 @@ import { escapeTelegramMarkdown } from "./runtime/workStatus";
 const AUTHORIZATION_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 
+/**
+ * The one Calendar scope of the Stage 1 availability foundation (IA-3,
+ * Martin 2026-12-10): read-only free/busy, no event resources. Accounts
+ * authorized before this scope existed must re-authorize -- the stored
+ * token's granted `scope` is checked before any FreeBusy call, and a missing
+ * scope fails closed instead of calling Google without it.
+ */
+export const GOOGLE_CALENDAR_FREEBUSY_SCOPE = "https://www.googleapis.com/auth/calendar.freebusy";
+
 export const GOOGLE_OAUTH_SCOPES = [
   // Google only returns an id_token (needed by
   // parseAccountIdentifierFromIdToken to resolve a real email instead of
@@ -33,6 +42,7 @@ export const GOOGLE_OAUTH_SCOPES = [
   "https://www.googleapis.com/auth/drive.file",
   "https://www.googleapis.com/auth/documents",
   "https://www.googleapis.com/auth/spreadsheets",
+  GOOGLE_CALENDAR_FREEBUSY_SCOPE,
 ].join(" ");
 
 export interface StoredGoogleTokens {

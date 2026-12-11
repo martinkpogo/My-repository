@@ -145,10 +145,13 @@ test("Google Authorize URL construction includes exact required parameters and m
 
   // Verify exact minimum scopes -- "openid email" is required for Google
   // to return an id_token, which parseAccountIdentifierFromIdToken needs
-  // to resolve a real email instead of falling back to "default".
+  // to resolve a real email instead of falling back to "default". The
+  // Calendar free/busy scope is the Stage 1 approval (IA-3, Martin
+  // 2026-12-10); the assertion stays exact so any further scope change
+  // still fails here.
   assert.strictEqual(
     GOOGLE_OAUTH_SCOPES,
-    "openid email https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/spreadsheets",
+    "openid email https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/calendar.freebusy",
   );
   assert.strictEqual(url.searchParams.get("scope"), GOOGLE_OAUTH_SCOPES);
 });
