@@ -247,8 +247,15 @@ export function pickupResultFromSkillRun(raw: unknown, state: WorkState): Pickup
  * throws BEFORE the transfer Activity entry is written and BEFORE the
  * candidate is returned for saving -- so a malformed result can never be
  * interpreted as a successful claim.
+ *
+ * The WorkState itself must also be a well-formed record of THE Work being
+ * processed (the required fields of `WorkState` in src/types.ts):
+ * `workId` a non-empty string, `chatId` a valid number, `stage` a non-empty
+ * string -- and `workId` must name the very Work this pickup ran for, so a
+ * result carrying a different Work's identity can never be persisted in
+ * place of this one.
  */
-function assertValidPickupResult(result: unknown): asserts result is PickupResult {
+function assertValidPickupResult(result: unknown, workId: string): asserts result is PickupResult {
   const malformed = (why: string) =>
     new Error(`Handoff pickup produced an invalid PickupResult (${why}) -- refusing to treat it as a claim, so no ownership is committed and no transfer Activity is written.`);
   if (!result || typeof result !== "object") {
@@ -260,6 +267,19 @@ function assertValidPickupResult(result: unknown): asserts result is PickupResul
   }
   if (!state || typeof state !== "object") {
     throw malformed(`"${outcome}" result without a WorkState`);
+  }
+  const work = state as Partial<WorkState>;
+  if (typeof work.workId !== "string" || work.workId.length === 0) {
+    throw malformed(`WorkState without a workId`);
+  }
+  if (typeof work.chatId !== "number" || !Number.isFinite(work.chatId)) {
+    throw malformed(`WorkState with an invalid chatId ${JSON.stringify(work.chatId)}`);
+  }
+  if (typeof work.stage !== "string" || work.stage.length === 0) {
+    throw malformed(`WorkState without a stage`);
+  }
+  if (work.workId !== workId) {
+    throw malformed(`WorkState for Work ${JSON.stringify(work.workId)}, not the Work this pickup is processing (${JSON.stringify(workId)})`);
   }
 }
 
@@ -277,7 +297,8 @@ function assertValidPickupResult(result: unknown): asserts result is PickupResul
  * returned and the transfer Activity entry is written once, after the
  * successful claim result. The result itself is validated first
  * (`assertValidPickupResult`): anything that is not an explicit, well-formed
- * PickupResult throws instead of being read as a claim.
+ * PickupResult -- including a malformed WorkState or one carrying a
+ * different Work's identity -- throws instead of being read as a claim.
  *
  * Any failure (a destination that cannot be established, an unregistered
  * Hat/Action) propagates before the handler runs, which is what makes it
@@ -298,8 +319,9 @@ export async function runWithAdoptedOwnership(
   const result = await run(candidate);
   // Reject an invalid or unknown result BEFORE anything is written or
   // committed: no transfer Activity, no candidate ownership, no staged-
-  // interaction clearing can happen on the strength of a malformed value.
-  assertValidPickupResult(result);
+  // interaction clearing can happen on the strength of a malformed value,
+  // and the result must be a well-formed WorkState of THIS Work.
+  assertValidPickupResult(result, candidate.workId);
   if (result.outcome === "refused") {
     return original;
   }

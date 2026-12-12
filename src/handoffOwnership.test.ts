@@ -762,3 +762,89 @@ test("Handoff pickup skill-resolution refusal: an invalid pickup result cannot w
     "no ownership-transfer Activity entry is ever written for an invalid result",
   );
 });
+
+// --- Malformed WorkState: shape and identity validation ---------------------
+
+/**
+ * Runs one malformed result through the production boundary and asserts the
+ * full fail-closed contract: validation rejects it, no transfer Activity is
+ * written, the original ownership and staged interactions are unchanged, and
+ * no candidate state is ever returned for persistence (the call throws).
+ */
+async function assertMalformedWorkStateCommitsNothing(calls: NotionCall[], result: unknown, label: string): Promise<void> {
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  await assert.rejects(
+    () => runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => result as PickupResult),
+    /invalid PickupResult/,
+    `${label}: validation must reject the result before anything is written or committed`,
+  );
+  assert.deepStrictEqual(state, before, `${label}: the original WorkState (ownership + staged interactions) is unchanged`);
+  assert.strictEqual(state.unit, "Strategy", `${label}: no destination ownership is committed`);
+  assert.strictEqual(state.hat, STRATEGY_HAT, `${label}: no destination Hat is committed`);
+  assert.strictEqual(state.awaiting, "strategy_feedback", `${label}: the sender's staged interaction is not cleared`);
+  assert.ok(state.pendingActionSummary, `${label}: the sender's staged approval survives`);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0, `${label}: no transfer Activity entry is written`);
+}
+
+test("Handoff pickup malformed WorkState: an empty result object is rejected and commits nothing", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  await assertMalformedWorkStateCommitsNothing(calls, {}, "empty result object");
+});
+
+test("Handoff pickup malformed WorkState: a result whose WorkState has no workId is rejected and commits nothing", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  await assertMalformedWorkStateCommitsNothing(
+    calls,
+    { outcome: "claimed", state: { chatId: 9999, stage: "in_progress" } },
+    "WorkState without a workId",
+  );
+});
+
+test("Handoff pickup malformed WorkState: a result whose WorkState has no chatId is rejected and commits nothing", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  await assertMalformedWorkStateCommitsNothing(
+    calls,
+    { outcome: "claimed", state: { workId: "work-pickup", stage: "in_progress" } },
+    "WorkState without a chatId",
+  );
+});
+
+test("Handoff pickup malformed WorkState: a result whose WorkState has no stage is rejected and commits nothing", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  await assertMalformedWorkStateCommitsNothing(
+    calls,
+    { outcome: "claimed", state: { workId: "work-pickup", chatId: 9999 } },
+    "WorkState without a stage",
+  );
+});
+
+test("Handoff pickup malformed WorkState: a result carrying a different Work identity is rejected and commits nothing", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  // The identity check binds BOTH outcomes: a claimed or a refused result
+  // may only ever carry the Work this pickup is processing.
+  await assertMalformedWorkStateCommitsNothing(
+    calls,
+    { outcome: "claimed", state: { workId: "work-someone-elses", chatId: 9999, stage: "in_progress" } },
+    "claimed result for a different Work",
+  );
+  await assertMalformedWorkStateCommitsNothing(
+    calls,
+    { outcome: "refused", state: { workId: "work-someone-elses", chatId: 9999, stage: "in_progress" } },
+    "refused result for a different Work",
+  );
+});
+
+test("Handoff pickup malformed WorkState: a valid claimed result still commits normally", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (candidate) => ({ outcome: "claimed", state: candidate }));
+
+  assert.strictEqual(result.unit, "Finance", "destination ownership is committed as before");
+  assert.strictEqual(result.workId, "work-pickup", "the Work identity is preserved through the commit");
+  assert.strictEqual(result.chatId, 9999, "session infrastructure is preserved");
+  assert.strictEqual(result.stage, "in_progress", "the lifecycle stage is preserved");
+  assert.deepStrictEqual(state, before, "the original WorkState is untouched; only the candidate is committed");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 1, "the transfer Activity entry is written exactly once");
+});
