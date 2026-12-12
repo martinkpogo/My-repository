@@ -2,16 +2,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { adoptHandoffOwnership, runWithAdoptedOwnership, STAGED_INTERACTION_FIELDS } from "./handoffOwnership";
+import { adoptHandoffOwnership, pickupResultFromSkillRun, runWithAdoptedOwnership, STAGED_INTERACTION_FIELDS } from "./handoffOwnership";
 import { findCallbackPrefixOwner, findUnitManifest } from "./units/registry";
-import { findCallbackHandler } from "./units/unitManifest";
+import { findCallbackHandler, type HatManifest, type PickupResult } from "./units/unitManifest";
 import { resolveAwaitingHandler } from "./units/awaitingDispatch";
 import * as finance from "./units/finance/valueBasedPricingAssessor";
 import { handlePickup as strategyHandlePickup } from "./units/strategy/strategyAnalyst";
 import { handleHandoffPickup as marketingHandleHandoffPickup } from "./hats/executionEngine";
 import { handleProposalHandoffPickup as salesHandleProposalHandoffPickup } from "./units/sales/tokenSafeProposal";
+import { runWithRecordedActionSkills } from "./runtime/actionSkills";
 import type { Env, Unit, WorkState } from "./types";
-import type { ResolvedActionSkillSet } from "./platform/skillRegistry";
+import type { ResolvedActionSkillSet, SkillId } from "./platform/skillRegistry";
 
 /**
  * Covers the cross-Unit Handoff pickup ownership contract (see
@@ -30,6 +31,10 @@ import type { ResolvedActionSkillSet } from "./platform/skillRegistry";
  *  4. The sending Unit's staged interaction does not travel with the Work,
  *     and its old buttons are refused by prefix ownership rather than
  *     silently doing nothing.
+ *  5. A pickup whose recorded Skills cannot be resolved -- or whose result
+ *     is anything but an explicit, well-formed PickupResult -- commits
+ *     nothing: the refusal is explicit, the original WorkState survives,
+ *     and no ownership-transfer Activity entry is written.
  */
 
 const FINANCE_HAT = "Value-Based Pricing Assessor";
@@ -658,4 +663,102 @@ test("Handoff pickup commit boundary: a thrown pre-claim handler produces no tra
 
   assert.deepStrictEqual(state, before, "a thrown handler commits nothing -- the original WorkState is preserved");
   assert.equal(calls.filter((c) => c.method === "POST").length, 0, "no transfer Activity entry is written when the handler throws");
+});
+
+// --- Skill-resolution refusal: an explicit refused PickupResult --------------
+
+test("Handoff pickup skill-resolution refusal: an unverifiable required Skill never invokes the pickup handler and commits nothing", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  let handlerRan = 0;
+
+  // The production Skill boundary refusing exactly as production refuses: the
+  // recorded Action declares a Skill the Registry cannot resolve, so
+  // runWithRecordedActionSkills reports `refused` and never invokes the run.
+  const ghostHat = {
+    actions: [{ name: "price", skill_requirements: [{ skill_id: "ghost_skill" as SkillId }] }],
+  } as unknown as Pick<HatManifest, "actions">;
+  const skillRun = await runWithRecordedActionSkills(ghostHat, "price", async () => {
+    handlerRan++;
+    return { outcome: "claimed", state } as PickupResult;
+  });
+
+  // The production mapping at the pickup call site: the wrapper's refusal
+  // fallback is the state object it was given, which pickupResultFromSkillRun
+  // turns into an explicit refusal -- never into a claim.
+  let mapped: PickupResult | undefined;
+  let staged: WorkState | undefined;
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (adopted) => {
+    staged = adopted;
+    const raw = skillRun.kind === "refused" ? adopted : skillRun.result;
+    mapped = pickupResultFromSkillRun(raw, adopted);
+    return mapped;
+  });
+
+  assert.strictEqual(skillRun.kind, "refused", "an unverifiable required Skill must refuse the run");
+  assert.strictEqual(handlerRan, 0, "the pickup handler is never invoked when Skill resolution fails");
+  assert.strictEqual(mapped?.outcome, "refused", "the result is explicitly refused -- a bare WorkState must never stand in for one");
+  assert.strictEqual(mapped?.state, staged, "the refusal carries the state it was given");
+  assert.strictEqual(result, state, "a skill-resolution refusal returns the original WorkState");
+  assert.deepStrictEqual(state, before, "the original WorkState is untouched by the refusal");
+  assert.strictEqual(state.unit, "Strategy", "no destination ownership is committed");
+  assert.strictEqual(state.awaiting, "strategy_feedback", "the sending Unit's staged interaction is not cleared");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0, "no ownership-transfer Activity entry is written");
+
+  // The wiring and the preserved user-facing refusal live in WorkSession
+  // (src/session.ts cannot be imported under the node test runner), so they
+  // are pinned on its source: the exact existing notification, the mapping at
+  // the ONE pickup call site, and the three non-pickup callers left on their
+  // WorkState fallback.
+  const fs = await import("node:fs");
+  const session = fs.readFileSync(new URL("./session.ts", import.meta.url), "utf8");
+  assert.ok(
+    session.includes('"A Skill this action requires could not be verified -- nothing was run."'),
+    "the existing Skill-refusal notification is preserved verbatim",
+  );
+  assert.match(
+    session,
+    /pickupResultFromSkillRun\(\s*await this\.runUnderRecordedSkills\(/,
+    "the pickup call site maps the wrapper's refusal fallback to an explicit PickupResult",
+  );
+  assert.strictEqual(session.split("pickupResultFromSkillRun(").length - 1, 1, "only the pickup call site maps a result -- no second mechanism");
+  assert.strictEqual(
+    session.split("this.runUnderRecordedSkills(").length - 1,
+    4,
+    "the one shared wrapper still serves the three non-pickup callers and the pickup",
+  );
+});
+
+test("Handoff pickup skill-resolution refusal: an invalid pickup result cannot write a transfer Activity entry or commit candidate state", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+
+  const invalidResults: unknown[] = [
+    { outcome: "banana" },
+    { outcome: "claimed" },
+    { outcome: "refused" },
+    { outcome: "claimed", state: "not-a-workstate" },
+    "claimed",
+    null,
+    undefined,
+  ];
+
+  for (const invalid of invalidResults) {
+    const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+    const before = clone(state);
+    await assert.rejects(
+      () => runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => invalid as PickupResult),
+      /invalid PickupResult/,
+      `a result of ${JSON.stringify(invalid) ?? String(invalid)} must be rejected rather than read as a claim`,
+    );
+    assert.deepStrictEqual(state, before, "the original WorkState is neither mutated nor committed");
+    assert.strictEqual(state.unit, "Strategy", "no destination ownership may be committed from an invalid result");
+    assert.strictEqual(state.awaiting, "strategy_feedback", "the sending Unit's staged interaction survives an invalid result");
+  }
+
+  assert.equal(
+    calls.filter((c) => c.method === "POST").length,
+    0,
+    "no ownership-transfer Activity entry is ever written for an invalid result",
+  );
 });

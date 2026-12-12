@@ -68,7 +68,7 @@ import {
   resultReviewCallbackData,
 } from "./resultReview";
 import type { InlineButton } from "./telegram";
-import { runWithAdoptedOwnership } from "./handoffOwnership";
+import { pickupResultFromSkillRun, runWithAdoptedOwnership } from "./handoffOwnership";
 import { ensureMatterIdentity, isTerminalWorkStage, syncMatterContinuationPointer } from "./matterContinuation";
 import { findUnitManifest, findCallbackPrefixOwner } from "./units/registry";
 import { findCallbackHandler } from "./units/unitManifest";
@@ -581,8 +581,15 @@ export class WorkSession extends DurableObject<Env> {
     const declaration = findUnitManifest(unit)?.handoffPickup;
     if (!declaration) throw new Error(`${unit} declares no Handoff pickup -- nothing to run`);
     return this.execute((state) =>
-      runWithAdoptedOwnership(this.env, state, unit, (adopted) =>
-        this.runUnderRecordedSkills(adopted, (skills) => declaration.handler(this.env, adopted, skills)),
+      runWithAdoptedOwnership(this.env, state, unit, async (adopted) =>
+        // Skill-resolution (or missing-Hat) refusal makes the wrapper return
+        // the state object itself instead of a handler result; map that
+        // fallback to an explicit refusal so it can never be read as a
+        // claim -- see pickupResultFromSkillRun.
+        pickupResultFromSkillRun(
+          await this.runUnderRecordedSkills(adopted, (skills) => declaration.handler(this.env, adopted, skills)),
+          adopted,
+        ),
       ),
     );
   }
@@ -948,6 +955,14 @@ export class WorkSession extends DurableObject<Env> {
    * cannot be resolved or verified, nothing runs and Martin is told. Access
    * and approval are not touched here: they remain what the handler's own
    * governed operations evaluate from the recorded Action.
+   *
+   * REFUSAL FALLBACK. On a missing Hat or a Skill-resolution failure the
+   * handler never runs and this returns the very state object it was given,
+   * cast to `T` -- the shape the non-pickup callers (awaiting replies,
+   * research continuations) expect. The pickup caller maps that fallback to
+   * an explicit `PickupResult` refusal with `pickupResultFromSkillRun`
+   * (src/handoffOwnership.ts), because a WorkState standing in for a
+   * PickupResult must never be read as a claim.
    */
   private async runUnderRecordedSkills<T>(
     state: WorkState,

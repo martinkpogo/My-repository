@@ -216,6 +216,54 @@ export async function adoptHandoffOwnership(env: Env, state: WorkState, expected
 }
 
 /**
+ * Maps what `WorkSession.runUnderRecordedSkills` returned for a pickup into
+ * an explicit `PickupResult`.
+ *
+ * WHY THIS EXISTS. `runUnderRecordedSkills` is shared with the three
+ * non-pickup callers (awaiting replies and research continuations), so when
+ * Hat resolution or the recorded Action's Skill resolution fails it returns
+ * the WorkState it was given, cast to its type parameter -- exactly right for
+ * those callers, but not a PickupResult. Fed to `runWithAdoptedOwnership`
+ * unadapted, such a value has no `outcome`, and a missing `outcome` must
+ * never be read as "not refused": that is how a Skill refusal once became a
+ * transfer Activity entry for a claim that never happened.
+ *
+ * THE MAPPING. The wrapper's refusal fallback is the very state object it
+ * was handed (`state as unknown as T`), so identity with the staged state
+ * the pickup passed in is precisely "no handler result exists" -- that
+ * becomes an explicit refusal. Anything else is the handler's own
+ * `PickupResult`, passed through for `runWithAdoptedOwnership` to validate
+ * strictly before anything is written or committed.
+ */
+export function pickupResultFromSkillRun(raw: unknown, state: WorkState): PickupResult {
+  if (raw === state) return { outcome: "refused", state };
+  return raw as PickupResult;
+}
+
+/**
+ * Fail-closed validation of a pickup's result: only an explicit, well-formed
+ * `PickupResult` may decide what commits. A result that is not an object, an
+ * unknown `outcome`, or a `claimed`/`refused` result carrying no WorkState
+ * throws BEFORE the transfer Activity entry is written and BEFORE the
+ * candidate is returned for saving -- so a malformed result can never be
+ * interpreted as a successful claim.
+ */
+function assertValidPickupResult(result: unknown): asserts result is PickupResult {
+  const malformed = (why: string) =>
+    new Error(`Handoff pickup produced an invalid PickupResult (${why}) -- refusing to treat it as a claim, so no ownership is committed and no transfer Activity is written.`);
+  if (!result || typeof result !== "object") {
+    throw malformed(`value ${String(result)}`);
+  }
+  const { outcome, state } = result as Partial<PickupResult>;
+  if (outcome !== "claimed" && outcome !== "refused") {
+    throw malformed(`unknown outcome ${JSON.stringify(outcome)}`);
+  }
+  if (!state || typeof state !== "object") {
+    throw malformed(`"${outcome}" result without a WorkState`);
+  }
+}
+
+/**
  * The pickup boundary every scheduled runner wraps its handler in: adopt the
  * Handoff's destination as this Work's ownership on an independent staged
  * candidate, run the handler against it, and commit ownership (plus the
@@ -227,7 +275,9 @@ export async function adoptHandoffOwnership(env: Env, state: WorkState, expected
  *
  * If the handler reports `claimed`, the handler's resulting WorkState is
  * returned and the transfer Activity entry is written once, after the
- * successful claim result.
+ * successful claim result. The result itself is validated first
+ * (`assertValidPickupResult`): anything that is not an explicit, well-formed
+ * PickupResult throws instead of being read as a claim.
  *
  * Any failure (a destination that cannot be established, an unregistered
  * Hat/Action) propagates before the handler runs, which is what makes it
@@ -246,6 +296,10 @@ export async function runWithAdoptedOwnership(
   const candidate = structuredClone(state);
   const adoption = await adoptDestinationOn(candidate, env, expectedUnit);
   const result = await run(candidate);
+  // Reject an invalid or unknown result BEFORE anything is written or
+  // committed: no transfer Activity, no candidate ownership, no staged-
+  // interaction clearing can happen on the strength of a malformed value.
+  assertValidPickupResult(result);
   if (result.outcome === "refused") {
     return original;
   }
