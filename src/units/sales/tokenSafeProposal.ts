@@ -1,5 +1,6 @@
 import type { Env, WorkState } from "../../types";
 import type { ResolvedActionSkillSet } from "../../platform/skillRegistry";
+import type { PickupResult } from "../unitManifest";
 import type { StrategyProposal, StrategyBoundaryRepresentation } from "../../handoffContracts/strategyBoundary";
 import { STRATEGY_BOUNDARY_START, STRATEGY_BOUNDARY_END } from "../../handoffContracts/strategyBoundary";
 import { extractLabeledBlock } from "../../labeledBlock";
@@ -913,12 +914,12 @@ async function resolveFacts(
  * and asks Martin to authorize its exact Version. Idempotent -- reprocessing
  * the same Handoff never creates a second record or a new Version.
  */
-export async function handleProposalHandoffPickup(env: Env, state: WorkState, _skills: ResolvedActionSkillSet): Promise<WorkState> {
+export async function handleProposalHandoffPickup(env: Env, state: WorkState, _skills: ResolvedActionSkillSet): Promise<PickupResult> {
   if (!getWorkspaceTarget(env)) {
-    return failClosed(env, state, "the Telegram Conversation (Workspace) stream is not configured (TELEGRAM_GROUP_CHAT_ID / WORKSPACE_TOPIC_ID); the Proposal cannot be presented for approval, so none was produced.");
+    return { outcome: "refused", state: await failClosed(env, state, "the Telegram Conversation (Workspace) stream is not configured (TELEGRAM_GROUP_CHAT_ID / WORKSPACE_TOPIC_ID); the Proposal cannot be presented for approval, so none was produced.") };
   }
   const handoffId = state.handoffId;
-  if (!handoffId) return failClosed(env, state, "this work item has no Handoff to resolve.");
+  if (!handoffId) return { outcome: "refused", state: await failClosed(env, state, "this work item has no Handoff to resolve.") };
 
   await startWorkStatus(env, state, HAT, workStatusHeader(HAT, state, "picking up a quote"), "Reading the Finance -> Sales Handoff");
   let handoff: NotionPage;
@@ -926,7 +927,7 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
     handoff = await getPage(env, handoffId, workSessionContext(state));
   } catch (err) {
     console.error(`Runtime Sales Proposal: Handoff ${handoffId} could not be read`, err);
-    return failClosed(env, state, `Handoff ${handoffId} could not be resolved.`);
+    return { outcome: "refused", state: await failClosed(env, state, `Handoff ${handoffId} could not be resolved.`) };
   }
   const hp = handoff.properties;
   const fromUnit = plainText(hp["From Unit"]);
@@ -935,7 +936,7 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
   const type = plainText(hp.Type);
   const status = plainText(hp.Status);
   if (fromUnit !== FINANCE_FROM_UNIT || fromHat !== FINANCE_FROM_HAT || toUnit !== "Sales" || type !== "Work") {
-    return failClosed(env, state, `Handoff ${handoffId} is not a Finance (${FINANCE_FROM_HAT}) → Sales Work Handoff; Runtime Proposal production only runs from one.`);
+    return { outcome: "refused", state: await failClosed(env, state, `Handoff ${handoffId} is not a Finance (${FINANCE_FROM_HAT}) → Sales Work Handoff; Runtime Proposal production only runs from one.`) };
   }
 
   await advanceWorkStatus(env, state, "Checking the Handoff's tokens, context and Finance judgment block");
@@ -965,14 +966,17 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
   }
   if (state.workStatus && matterToken) state.workStatus.header = workStatusHeader(HAT, { matterToken, entityToken }, "picking up a quote");
   if (bindingFailure || !TOKEN_PATTERN.test(entityToken) || !TOKEN_PATTERN.test(matterToken)) {
-    return failClosed(
-      env,
-      state,
-      bindingFailure
-        ? `the Handoff's operational identity could not be established from its "Sources" payload (${bindingFailure}).`
-        : "the Handoff's Sources payload carries no opaque Entity and/or Matter token.",
-      { holdHandoffId: handoffId },
-    );
+    return {
+      outcome: "refused",
+      state: await failClosed(
+        env,
+        state,
+        bindingFailure
+          ? `the Handoff's operational identity could not be established from its "Sources" payload (${bindingFailure}).`
+          : "the Handoff's Sources payload carries no opaque Entity and/or Matter token.",
+        { holdHandoffId: handoffId },
+      ),
+    };
   }
   const tokens = { entityToken, matterToken };
   const identity = knownIdentity(state, entityToken, matterToken);
@@ -982,14 +986,14 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
     { handoffId, entityToken, matterToken, sanitizedContext: verifiedFacts, provenance: `notion:handoff:${handoffId}`, requiredCategory: "authoritative quote and proposal scope" },
     "sales.proposal_drafting",
   );
-  if (!contract.success) return failClosed(env, state, contract.insufficientContext.reason, { holdHandoffId: handoffId, tokens });
+  if (!contract.success) return { outcome: "refused", state: await failClosed(env, state, contract.insufficientContext.reason, { holdHandoffId: handoffId, tokens }) };
 
   const parsed = parseFinanceJudgmentBlock(verifiedFacts);
-  if ("error" in parsed) return failClosed(env, state, `missing or ambiguous: ${parsed.error}.`, { holdHandoffId: handoffId, tokens });
+  if ("error" in parsed) return { outcome: "refused", state: await failClosed(env, state, `missing or ambiguous: ${parsed.error}.`, { holdHandoffId: handoffId, tokens }) };
 
   await advanceWorkStatus(env, state, "Looking for an existing Proposal for this Handoff");
   const existing = await findExistingProposal(env, state, handoffId, matterToken);
-  if ("error" in existing) return failClosed(env, state, `Proposal identity: ${existing.error}`, { holdHandoffId: handoffId, tokens });
+  if ("error" in existing) return { outcome: "refused", state: await failClosed(env, state, `Proposal identity: ${existing.error}`, { holdHandoffId: handoffId, tokens }) };
 
   // Idempotent path: a canonical Proposal already exists for this Handoff
   // with content -- never create another record or a new Version.
@@ -1003,9 +1007,9 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
       handoffId,
       handoffRef: uniqueId(hp["Handoff ID"]) || handoffId,
     });
-    if ("error" in sp) return failClosed(env, state, sp.error, { holdHandoffId: handoffId, tokens });
+    if ("error" in sp) return { outcome: "refused", state: await failClosed(env, state, sp.error, { holdHandoffId: handoffId, tokens }) };
     if (sp.entityToken !== entityToken || sp.matterToken !== matterToken) {
-      return failClosed(env, state, "the existing Proposal's tokens do not match the Handoff's tokens.", { holdHandoffId: handoffId, tokens });
+      return { outcome: "refused", state: await failClosed(env, state, "the existing Proposal's tokens do not match the Handoff's tokens.", { holdHandoffId: handoffId, tokens }) };
     }
     if (!sp.facts && !verifyStrategyProposalTokenSafety(state)) {
       const resolved = await resolveFacts(env, state, handoff, tokens, parsed.quote);
@@ -1053,7 +1057,7 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
       await finishWorkStatus(env, state, `✅ ${sp.proposalId} is already Approved -- nothing new was created.`, "succeeded");
       await sendWorkspaceHatMessage(env, { ...state, hat: HAT }, `${sp.proposalId} ${versionLabel(sp.currentVersion)} is already Approved (Artifact Status: ${sp.artifactStatus}). Nothing new was created.`);
       state.stage = "sales_proposal_approved";
-      return state;
+      return { outcome: "claimed", state };
     }
     // Still Pending Approval: a prior run may have stopped at the Doc step.
     // Resume the same Doc-then-approve sequence (idempotent) rather than
@@ -1063,35 +1067,38 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
       await finishWorkStatus(env, state, `✅ ${sp.proposalId} ${versionLabel(sp.currentVersion)} reprocessed: Doc verified and approved.`, "succeeded");
       await sendWorkspaceHatMessage(env, { ...state, hat: HAT }, `${sp.proposalId} ${versionLabel(sp.currentVersion)} was reprocessed: its Doc verified and it is now Approved (Artifact Status: ${sp.artifactStatus}).`);
       state.stage = "sales_proposal_approved";
-      return resumed.state;
+      return { outcome: "claimed", state: resumed.state };
     }
-    return failClosed(
-      env,
-      state,
-      `${sp.proposalId} ${versionLabel(sp.currentVersion)} is still Pending Approval because its canonical Doc could not be verified (${resumed.error}); reprocess this Handoff once the Doc step succeeds. Approval is never claimed before the Doc verifies.`,
-      { holdHandoffId: handoffId, tokens },
-    );
+    return {
+      outcome: "claimed",
+      state: await failClosed(
+        env,
+        state,
+        `${sp.proposalId} ${versionLabel(sp.currentVersion)} is still Pending Approval because its canonical Doc could not be verified (${resumed.error}); reprocess this Handoff once the Doc step succeeds. Approval is never claimed before the Doc verifies.`,
+        { holdHandoffId: handoffId, tokens },
+      ),
+    };
   }
 
   if (status !== "Pending" && status !== "Picked-up") {
-    return failClosed(env, state, `Handoff ${handoffId} is ${status || "in an unknown status"} and has no canonical Proposal; not producing one from a non-active Handoff.`);
+    return { outcome: "refused", state: await failClosed(env, state, `Handoff ${handoffId} is ${status || "in an unknown status"} and has no canonical Proposal; not producing one from a non-active Handoff.`) };
   }
 
   await advanceWorkStatus(env, state, "Checking the Strategy Proposal's token-safety attestation");
   const unverified = verifyStrategyProposalTokenSafety(state);
-  if (unverified) return failClosed(env, state, `Strategy Proposal identity boundary: ${unverified}`, { holdHandoffId: handoffId, tokens });
+  if (unverified) return { outcome: "refused", state: await failClosed(env, state, `Strategy Proposal identity boundary: ${unverified}`, { holdHandoffId: handoffId, tokens }) };
 
   await advanceWorkStatus(env, state, "Resolving the Proposal facts from the approved Strategy Proposal and the Finance quote");
   const resolved = await resolveFacts(env, state, handoff, tokens, parsed.quote);
   if ("missing" in resolved) {
-    return failClosed(env, state, `required Proposal facts are missing: ${resolved.missing.join("; ")}.`, { holdHandoffId: handoffId, tokens });
+    return { outcome: "refused", state: await failClosed(env, state, `required Proposal facts are missing: ${resolved.missing.join("; ")}.`, { holdHandoffId: handoffId, tokens }) };
   }
   const facts = resolved.facts;
 
   // Pre-check the full composed content before anything is written.
   await advanceWorkStatus(env, state, "Checking the composed Proposal is token-safe");
   if (!isTokenSafe(buildProposalContent(facts, { proposalId: "PENDING", version: 1, amendments: [] }), identity)) {
-    return failClosed(env, state, "an identity-bearing value (a real name or contact detail) would enter the Runtime Proposal; nothing was written.", { holdHandoffId: handoffId, tokens });
+    return { outcome: "refused", state: await failClosed(env, state, "an identity-bearing value (a real name or contact detail) would enter the Runtime Proposal; nothing was written.", { holdHandoffId: handoffId, tokens }) };
   }
 
   // The Work is about to perform a DIFFERENT registered operation from the one
@@ -1134,12 +1141,12 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
   const proposalId = uniqueId(created.properties["Proposal ID"]);
   const proposalNumber = created.properties["Proposal ID"]?.unique_id?.number;
   if (!proposalId || typeof proposalNumber !== "number") {
-    return failClosed(env, state, "the Proposal record was created without a Proposal ID; approval could not be bound to it.", { holdHandoffId: handoffId, tokens });
+    return { outcome: "claimed", state: await failClosed(env, state, "the Proposal record was created without a Proposal ID; approval could not be bound to it.", { holdHandoffId: handoffId, tokens }) };
   }
 
   const content = buildProposalContent(facts, { proposalId, version: 1, amendments: [] });
   if (!isTokenSafe(content, identity)) {
-    return failClosed(env, state, "an identity-bearing value (a real name or contact detail) would enter the Runtime Proposal; content was not written.", { holdHandoffId: handoffId, tokens });
+    return { outcome: "claimed", state: await failClosed(env, state, "an identity-bearing value (a real name or contact detail) would enter the Runtime Proposal; content was not written.", { holdHandoffId: handoffId, tokens }) };
   }
   const contentHash = await hashContent(content);
 
@@ -1203,11 +1210,14 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
       workSessionContext(state),
       tokens,
     );
-    return failClosed(
-      env,
-      state,
-      `the initial Proposal content was written but its canonical Google Doc could not be written and verified (${outcome.error}); ${proposalId} ${versionLabel(1)} is left Pending Approval and is NOT approved. Reprocess this Handoff once the Doc step succeeds -- approval is never claimed before the Doc verifies.`,
-    );
+    return {
+      outcome: "claimed",
+      state: await failClosed(
+        env,
+        state,
+        `the initial Proposal content was written but its canonical Google Doc could not be written and verified (${outcome.error}); ${proposalId} ${versionLabel(1)} is left Pending Approval and is NOT approved. Reprocess this Handoff once the Doc step succeeds -- approval is never claimed before the Doc verifies.`,
+      ),
+    };
   }
 
   // BD-13: record the Result evidence before the closure -- the independent
@@ -1249,7 +1259,7 @@ export async function handleProposalHandoffPickup(env: Env, state: WorkState, _s
     nextActions: `Approved by the initial-creation rule. Comment on the Doc to request a change.`,
     outcome: "Active",
   });
-  return presentApprovedProposal(env, outcome.state, sp, outcome.url);
+  return { outcome: "claimed", state: await presentApprovedProposal(env, outcome.state, sp, outcome.url) };
 }
 
 /**

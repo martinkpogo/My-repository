@@ -949,19 +949,22 @@ export class WorkSession extends DurableObject<Env> {
    * and approval are not touched here: they remain what the handler's own
    * governed operations evaluate from the recorded Action.
    */
-  private async runUnderRecordedSkills(state: WorkState, run: (skills: ResolvedActionSkillSet) => Promise<WorkState>): Promise<WorkState> {
+  private async runUnderRecordedSkills<T>(
+    state: WorkState,
+    run: (skills: ResolvedActionSkillSet) => Promise<T>,
+  ): Promise<T> {
     const manifest = state.unit ? findUnitManifest(state.unit) : undefined;
     const hat = manifest && state.hat ? manifest.hats[state.hat] : undefined;
     if (!hat) {
       console.error(`runUnderRecordedSkills: no registered manifest/Hat for ${state.unit}/${state.hat} (work ${state.workId}) -- nothing was run`);
       await sendMessage(this.env, state.chatId, `${state.unit ?? "This Unit"} isn't wired for this action -- nothing was run.`, undefined, state.threadId);
-      return state;
+      return state as unknown as T;
     }
     const outcome = await runWithRecordedActionSkills(hat, state.actionName, run);
     if (outcome.kind === "refused") {
       console.error(`required Skill resolution failed for ${state.actionName} (work ${state.workId}): ${outcome.reason}`);
       await sendMessage(this.env, state.chatId, "A Skill this action requires could not be verified -- nothing was run.", undefined, state.threadId);
-      return state;
+      return state as unknown as T;
     }
     return outcome.result;
   }

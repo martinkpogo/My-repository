@@ -352,7 +352,7 @@ function recordingDeclaration(
   const handler: PickupHandler = async (env, state) => {
     seq.push("handler-entry");
     observed.push({ unit: state.unit, hat: state.hat, actionName: state.actionName, handoffId: state.handoffId });
-    return body(env, state, seq, observed);
+    return { outcome: "claimed", state: await body(env, state, seq, observed) };
   };
   return { handler };
 }
@@ -614,7 +614,7 @@ test("boundary: a Unit outside the real registry is refused by destination resol
     handler: async (_env, state) => {
       handlerRan++;
       seq.push("handler-entry");
-      return state;
+      return { outcome: "claimed", state };
     },
   };
 
@@ -645,7 +645,7 @@ test("boundary: a Unit outside the real registry is refused by destination resol
   const state = strategyOwnedWork(SYNTHETIC_HANDOFF_ID);
   const before = JSON.stringify(state);
   await assert.rejects(
-    () => runWithAdoptedOwnership(env, state, SYNTHETIC_UNIT, async (adopted) => adopted),
+    () => runWithAdoptedOwnership(env, state, SYNTHETIC_UNIT, async (adopted) => ({ outcome: "claimed", state: adopted })),
     /missing_manifest/,
     "adoption must fail closed on a Unit with no canonical manifest -- it never invents an organizational context",
   );

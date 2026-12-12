@@ -1,6 +1,7 @@
 import { marketingOf } from "../units/marketing/marketingState";
 import type { Env, WorkState } from "../types";
 import type { ResolvedActionSkillSet } from "../platform/skillRegistry";
+import type { PickupResult } from "../units/unitManifest";
 import { workSessionContext } from "../access";
 import { logActivity } from "../log";
 import { sendWorkspaceHatMessage } from "../telegram";
@@ -49,13 +50,13 @@ import { dispatchMarketingHat } from "../units/marketing/marketingManifest";
  * the task text, the same shape dispatchMarketingHat already expects from
  * state.marketing?.taskText.
  */
-export async function handleHandoffPickup(env: Env, state: WorkState, _skills: ResolvedActionSkillSet): Promise<WorkState> {
+export async function handleHandoffPickup(env: Env, state: WorkState, _skills: ResolvedActionSkillSet): Promise<PickupResult> {
   const handoff = await getPage(env, state.handoffId!, workSessionContext(state));
   const taskText = plainText(handoff.properties["Verified Facts & Sources"]) || plainText(handoff.properties.Reason);
   if (!taskText.trim()) {
     console.error(`Marketing handleHandoffPickup: empty task text for handoff ${state.handoffId}`);
     await sendWorkspaceHatMessage(env, state, `Couldn't pick up a Handoff for Marketing Strategist (Handoff ${state.handoffId}) — it had no readable content.`);
-    return state;
+    return { outcome: "refused", state };
   }
 
   // Advancing the Handoff this Work item was picked up from, Pending -> Picked-up:
@@ -74,5 +75,5 @@ export async function handleHandoffPickup(env: Env, state: WorkState, _skills: R
     outcome: "Active",
   });
 
-  return dispatchMarketingHat(env, state);
+  return { outcome: "claimed", state: await dispatchMarketingHat(env, state) };
 }

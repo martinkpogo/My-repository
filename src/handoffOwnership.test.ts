@@ -7,7 +7,11 @@ import { findCallbackPrefixOwner, findUnitManifest } from "./units/registry";
 import { findCallbackHandler } from "./units/unitManifest";
 import { resolveAwaitingHandler } from "./units/awaitingDispatch";
 import * as finance from "./units/finance/valueBasedPricingAssessor";
-import type { Env, WorkState } from "./types";
+import { handlePickup as strategyHandlePickup } from "./units/strategy/strategyAnalyst";
+import { handleHandoffPickup as marketingHandleHandoffPickup } from "./hats/executionEngine";
+import { handleProposalHandoffPickup as salesHandleProposalHandoffPickup } from "./units/sales/tokenSafeProposal";
+import type { Env, Unit, WorkState } from "./types";
+import type { ResolvedActionSkillSet } from "./platform/skillRegistry";
 
 /**
  * Covers the cross-Unit Handoff pickup ownership contract (see
@@ -150,29 +154,31 @@ test("pickup adopts the Handoff destination: Strategy-owned Work records Finance
   const seen: WorkState[] = [];
   const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (adopted) => {
     seen.push(adopted);
-    return adopted;
+    return { outcome: "claimed", state: adopted };
   });
 
   assert.strictEqual(seen.length, 1, "the pickup handler must run exactly once");
-  assert.strictEqual(seen[0], state, "ownership is adopted on the SAME Work, not a copy -- no second session");
-  assert.strictEqual(result, state, "the adopted state is what the caller saves");
-  assert.strictEqual(state.unit, "Finance", "the receiving Unit owns the Work");
-  assert.strictEqual(state.hat, FINANCE_HAT, "the destination Hat is the one the Handoff names");
-  assert.strictEqual(state.actionName, "price", "the resolved pickup Action is what Access and Skills resolve from here on");
+  assert.strictEqual(seen[0].unit, "Finance", "the handler runs against the staged candidate carrying the adopted ownership");
+  assert.strictEqual(result.unit, "Finance", "the committed candidate is what the caller saves");
+  assert.strictEqual(result.hat, FINANCE_HAT, "the destination Hat is the one the Handoff names");
+  assert.strictEqual(result.actionName, "price", "the resolved pickup Action is what Access and Skills resolve from here on");
 
   // Identity and chain continuity are untouched: same Work, same chat, same
   // Handoff (the very record handlePickup will claim).
-  assert.strictEqual(state.workId, before.workId, "workId must not change -- the session is reused, never duplicated");
-  assert.strictEqual(state.chatId, before.chatId, "chatId must not change");
-  assert.strictEqual(state.threadId, before.threadId, "threadId must not change");
-  assert.strictEqual(state.handoffId, before.handoffId, "handoffId must stay the Handoff being claimed");
+  assert.strictEqual(result.workId, before.workId, "workId must not change -- the session is reused, never duplicated");
+  assert.strictEqual(result.chatId, before.chatId, "chatId must not change");
+  assert.strictEqual(result.threadId, before.threadId, "threadId must not change");
+  assert.strictEqual(result.handoffId, before.handoffId, "handoffId must stay the Handoff being claimed");
 
-  // The sending Unit's staged interaction does not travel.
-  assert.strictEqual(state.awaiting, undefined, "a stale awaiting reply must not survive the transfer");
-  assert.strictEqual(state.pendingActionSummary, undefined, "a stale re-sent approval button must not survive");
-  assert.strictEqual(state.strategy?.pendingApproval, undefined, "the sending Unit's staged approval must not survive");
-  assert.strictEqual(state.workStatus, undefined, "a stale status bubble must not be edited by the receiving Unit");
-  assert.strictEqual(state.workStatusMessageId, undefined, "the receiving Unit must not edit the sending Unit's status message");
+  // The sending Unit's staged interaction does not travel into the committed state.
+  assert.strictEqual(result.awaiting, undefined, "a stale awaiting reply must not survive the transfer");
+  assert.strictEqual(result.pendingActionSummary, undefined, "a stale re-sent approval button must not survive");
+  assert.strictEqual(result.strategy?.pendingApproval, undefined, "the sending Unit's staged approval must not survive");
+  assert.strictEqual(result.workStatus, undefined, "a stale status bubble must not be edited by the receiving Unit");
+  assert.strictEqual(result.workStatusMessageId, undefined, "the receiving Unit must not edit the sending Unit's status message");
+
+  // The original WorkState is preserved unchanged on a successful claim.
+  assert.strictEqual(state.unit, "Strategy", "the original WorkState is preserved; the candidate is what is committed");
 
   assert.ok(
     calls.some((c) => c.method === "POST"),
@@ -204,7 +210,7 @@ test("pickup adoption is a strict no-op when the Work already records that desti
   let ran = 0;
   await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (adopted) => {
     ran++;
-    return adopted;
+    return { outcome: "claimed", state: adopted };
   });
 
   assert.strictEqual(ran, 1, "the handler must still run");
@@ -230,7 +236,7 @@ test("pickup refuses closed when the Handoff names a different destination Unit 
     () =>
       runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => {
         ran++;
-        return state;
+        return { outcome: "claimed", state };
       }),
     /does not match this discovery loop's Unit "Finance"/,
     "the destination-mismatch reason must reach the failure report",
@@ -249,7 +255,7 @@ test("pickup refuses closed when the destination names a Hat the Unit does not d
     () =>
       runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => {
         ran++;
-        return state;
+        return { outcome: "claimed", state };
       }),
     /refusing to run the Finance pickup/,
     "an unregistered destination Hat must stop the pickup",
@@ -264,7 +270,7 @@ test("pickup refuses closed when the Work records no Handoff at all -- no networ
   state.handoffId = undefined;
 
   await assert.rejects(
-    () => runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => state),
+    () => runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => ({ outcome: "claimed", state })),
     /no Handoff recorded on the Work/,
     "a pickup that cannot name the Handoff owning it must not guess",
   );
@@ -276,20 +282,32 @@ test("full Strategy -> Finance -> Sales chain transfers ownership twice on the s
     "handoff-finance": handoffPage("handoff-finance", "Finance", FINANCE_HAT),
     "handoff-sales": handoffPage("handoff-sales", "Sales", SALES_HAT),
   });
-  const state = strategyState();
+  let state = strategyState();
 
-  await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (adopted) => adopted);
-  assert.strictEqual(`${state.unit}/${state.hat}/${state.actionName}`, `Finance/${FINANCE_HAT}/price`, "first leg adopts Finance");
+  const adopted1 = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (adopted) => ({
+    outcome: "claimed",
+    state: adopted,
+  }));
+  assert.strictEqual(
+    `${adopted1.unit}/${adopted1.hat}/${adopted1.actionName}`,
+    `Finance/${FINANCE_HAT}/price`,
+    "first leg adopts Finance on the committed candidate",
+  );
+  state = adopted1;
 
   // Exactly what valueBasedPricingAssessor does when it queues its own
   // outbound Handoff: adopt the new record on the same session.
   state.handoffId = "handoff-sales";
-  await runWithAdoptedOwnership(fakeEnv(), state, "Sales", async (adopted) => adopted);
+  const adopted2 = await runWithAdoptedOwnership(fakeEnv(), state, "Sales", async (adopted) => ({
+    outcome: "claimed",
+    state: adopted,
+  }));
   assert.strictEqual(
-    `${state.unit}/${state.hat}/${state.actionName}`,
+    `${adopted2.unit}/${adopted2.hat}/${adopted2.actionName}`,
     `Sales/${SALES_HAT}/proposal_draft`,
     "second leg adopts Sales on the same Work -- still no second session",
   );
+  state = adopted2;
   assert.strictEqual(state.workId, "work-1", "one Work, one session, for the whole chain");
   assert.strictEqual(state.handoffId, "handoff-sales", "the Work tracks the Handoff currently being claimed");
 });
@@ -370,4 +388,274 @@ test("a transfer clears every staged-interaction field and deliberately retains 
     { sentinel: "google" },
     "pendingGoogleAction is session infrastructure (OAuth), deliberately retained",
   );
+});
+
+/**
+ * A Handoff page carrying the fields adoption and claim resolution read:
+ * To Unit, To Hat, and Status -- plus From Unit / From Hat / Type for Sales.
+ */
+function pickupHandoffPage(
+  id: string,
+  toUnit: string,
+  toHat: string,
+  status = "Pending",
+  fromUnit?: string,
+  fromHat?: string,
+): Record<string, unknown> {
+  const properties: Record<string, unknown> = {
+    "To Unit": { select: { name: toUnit } },
+    "To Hat": { rich_text: [{ plain_text: toHat }] },
+    Status: { select: { name: status } },
+  };
+  if (fromUnit) properties["From Unit"] = { select: { name: fromUnit } };
+  if (fromHat) properties["From Hat"] = { rich_text: [{ plain_text: fromHat }] };
+  if (fromUnit || fromHat) properties.Type = { rich_text: [{ plain_text: "Work" }] };
+  return {
+    id,
+    url: `https://notion.so/${id}`,
+    parent: { type: "data_source_id", data_source_id: "handoffs-ds" },
+    properties,
+  };
+}
+
+/**
+ * fetch mock for the real-handler refusal tests: serves Notion pages and
+ * Activity writes, and accepts Telegram sends (which refusal paths may
+ * trigger) without throwing.
+ */
+function mockNotionAndTelegram(t: any, pages: Record<string, unknown>): NotionCall[] {
+  const originalFetch = globalThis.fetch;
+  const calls: NotionCall[] = [];
+  globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+    const url = String(input);
+    const method = (init.method ?? "GET").toUpperCase();
+    calls.push({ method, url });
+    if (url.includes("api.telegram.org")) {
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }
+    if (url.includes("api.notion.com")) {
+      if (method === "GET" && url.includes("/v1/pages/")) {
+        const id = url.split("/v1/pages/")[1].split("?")[0];
+        const page = pages[id];
+        if (!page) return new Response(JSON.stringify({ message: "Could not find page." }), { status: 404 });
+        return new Response(JSON.stringify(page), { status: 200 });
+      }
+      if (method === "POST" && url.replace(/\/+$/, "").endsWith("/v1/pages")) {
+        return new Response(JSON.stringify({ id: "activity-page", url: "https://notion.so/activity-page", properties: {} }), { status: 200 });
+      }
+    }
+    throw new Error(`Unexpected fetch in test: ${url}`);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  return calls;
+}
+
+function emptySkills(): ResolvedActionSkillSet {
+  return [] as unknown as ResolvedActionSkillSet;
+}
+
+function pickupBaseState(overrides: Partial<WorkState> = {}): WorkState {
+  return {
+    workId: "work-pickup",
+    chatId: 9999,
+    threadId: 100,
+    unit: "Strategy",
+    hat: STRATEGY_HAT,
+    actionName: "diagnose",
+    stage: "in_progress",
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    handoffId: "handoff-pickup",
+    awaiting: "strategy_feedback",
+    pendingActionSummary: {
+      label: "Strategy proposal",
+      message: "Approve this proposal?",
+      buttons: [[{ text: "Approve", callback_data: "sprop:work-pickup:1.a" }]],
+      createdAt: "2026-10-01T00:00:00.000Z",
+    },
+    strategy: {
+      pendingApproval: {
+        kind: "strategy_intervention",
+        strategyWorkSessionId: "work-pickup",
+        proposalId: "prop-1",
+        proposalVersion: 1,
+        decisionOptions: ["approve", "refine", "reject"],
+      },
+    },
+    ...overrides,
+  };
+}
+
+test("Handoff pickup commit boundary: Strategy's pending-proposal preflight refusal does not commit ownership", async (t) => {
+  mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Strategy", STRATEGY_HAT) });
+  const state = pickupBaseState({ strategy: { ...pickupBaseState().strategy, approvalState: "AWAITING_INTERVENTION_APPROVAL" } });
+  const before = clone(state);
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Strategy", (s) => strategyHandlePickup(fakeEnv(), s, emptySkills()));
+
+  assert.strictEqual(result, state, "a refused pickup returns the original WorkState, not the staged candidate");
+  assert.deepStrictEqual(state, before, "the original WorkState is untouched by a refused pickup");
+  assert.strictEqual(state.unit, "Strategy", "ownership is not adopted on refusal");
+  assert.strictEqual(state.awaiting, "strategy_feedback", "staged interactions are not cleared on refusal");
+  assert.strictEqual(state.pendingActionSummary?.label, "Strategy proposal", "staged interactions are not cleared on refusal");
+});
+
+test("Handoff pickup commit boundary: Strategy's live claim refusal does not commit ownership", async (t) => {
+  mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Strategy", STRATEGY_HAT, "Held") });
+  const state = pickupBaseState();
+  const before = clone(state);
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Strategy", (s) => strategyHandlePickup(fakeEnv(), s, emptySkills()));
+
+  assert.strictEqual(result, state, "a refused pickup returns the original WorkState");
+  assert.deepStrictEqual(state, before, "the original WorkState is untouched by a refused pickup");
+  assert.strictEqual(state.unit, "Strategy", "ownership is not adopted when the claim is refused");
+  assert.strictEqual(state.awaiting, "strategy_feedback", "staged interactions are not cleared on refusal");
+});
+
+test("Handoff pickup commit boundary: Finance's live claim refusal does not commit ownership", async (t) => {
+  mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT, "Held") });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", (s) => finance.handlePickup(fakeEnv(), s, emptySkills()));
+
+  assert.strictEqual(result, state, "a refused pickup returns the original WorkState");
+  assert.deepStrictEqual(state, before, "the original WorkState is untouched by a refused pickup");
+  assert.strictEqual(state.unit, "Strategy", "ownership is not adopted when the claim is refused");
+  assert.strictEqual(state.awaiting, "strategy_feedback", "staged interactions are not cleared on refusal");
+});
+
+test("Handoff pickup commit boundary: Marketing's empty-task refusal does not commit ownership", async (t) => {
+  mockNotionAndTelegram(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Marketing", "Marketing Strategist") });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Marketing", (s) => marketingHandleHandoffPickup(fakeEnv(), s, emptySkills()));
+
+  assert.strictEqual(result, state, "a refused pickup returns the original WorkState");
+  assert.deepStrictEqual(state, before, "the original WorkState is untouched by a refused pickup");
+  assert.strictEqual(state.unit, "Strategy", "ownership is not adopted on refusal");
+  assert.strictEqual(state.awaiting, "strategy_feedback", "staged interactions are not cleared on refusal");
+});
+
+test("Handoff pickup commit boundary: Sales' pre-claim validation refusal does not commit ownership", async (t) => {
+  mockNotionAndTelegram(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Sales", "Sales Executive", "Pending", "Strategy", STRATEGY_HAT) });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Sales", (s) => salesHandleProposalHandoffPickup(fakeEnv(), s, emptySkills()));
+
+  assert.strictEqual(result, state, "a refused pickup returns the original WorkState");
+  assert.deepStrictEqual(state, before, "the original WorkState is untouched by a refused pickup");
+  assert.strictEqual(state.unit, "Strategy", "ownership is not adopted on pre-claim refusal");
+  assert.strictEqual(state.awaiting, "strategy_feedback", "staged interactions are not cleared on refusal");
+});
+
+test("Handoff pickup commit boundary: a successful claimed pickup commits destination ownership and clears staged interactions exactly once", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  let handlerRan = 0;
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (candidate) => {
+    handlerRan++;
+    candidate.stage = "picked_up";
+    return { outcome: "claimed", state: candidate };
+  });
+
+  assert.strictEqual(handlerRan, 1, "the handler must run exactly once against the staged candidate");
+  assert.strictEqual(result.unit, "Finance", "destination ownership is committed on claim");
+  assert.strictEqual(result.hat, FINANCE_HAT, "the destination Hat is committed");
+  assert.strictEqual(result.actionName, "price", "the resolved pickup Action is committed");
+  assert.strictEqual(result.awaiting, undefined, "staged interactions are cleared on claim");
+  assert.strictEqual(result.pendingActionSummary, undefined, "staged interactions are cleared on claim");
+  assert.strictEqual(result.stage, "picked_up", "the handler's resulting state is what is committed");
+  assert.deepStrictEqual(state, before, "the original WorkState is preserved; only the candidate is committed");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 1, "the transfer Activity entry is written exactly once, after the successful claim");
+});
+
+test("Handoff pickup commit boundary: a same-destination pickup remains a no-op and writes no transfer entry", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  const state: WorkState = {
+    workId: "work-external",
+    chatId: 9999,
+    unit: "Finance",
+    hat: FINANCE_HAT,
+    actionName: "price",
+    stage: "in_progress",
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    handoffId: "handoff-pickup",
+    awaiting: "value_context_more",
+    pendingActionSummary: {
+      label: "Quote",
+      message: "Approve quote?",
+      buttons: [[{ text: "Approve", callback_data: "quote:work-external:approve" }]],
+      createdAt: "2026-10-01T00:00:00.000Z",
+    },
+  };
+  const before = clone(state);
+  let handlerRan = 0;
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (candidate) => {
+    handlerRan++;
+    return { outcome: "claimed", state: candidate };
+  });
+
+  assert.strictEqual(handlerRan, 1, "the handler must still run");
+  assert.deepStrictEqual(result, state, "a same-destination adoption returns state with identical content");
+  assert.deepStrictEqual(state, before, "an already-correct Work keeps its staged interactions -- adoption never clears them");
+  assert.strictEqual(state.awaiting, "value_context_more", "an already-correct Work keeps its own awaiting state");
+  assert.ok(state.pendingActionSummary, "an already-correct Work keeps its own staged approval");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0, "no transfer means nothing to log -- no Activity write for a no-op");
+});
+
+test("Handoff pickup commit boundary: nested candidate mutations on refusal cannot leak into the original WorkState", async (t) => {
+  mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async (candidate) => {
+    const c = candidate as unknown as Record<string, unknown>;
+    c.strategy = { ...(c.strategy as Record<string, unknown>), pendingApproval: { ...((c.strategy as Record<string, unknown>).pendingApproval as Record<string, unknown>), proposalVersion: 777 } };
+    c.nestedLeak = { deep: "must-not-leak" };
+    return { outcome: "refused", state: candidate };
+  });
+
+  assert.strictEqual(result, state, "refusal returns the original WorkState");
+  assert.deepStrictEqual(state, before, "nested mutations on the candidate do not leak into the original");
+  assert.strictEqual((state as unknown as Record<string, unknown>).nestedLeak, undefined, "a field added only to the candidate is not present on the original");
+  assert.strictEqual(state.strategy?.pendingApproval?.proposalVersion, 1, "a nested mutation on the candidate does not leak into the original");
+});
+
+test("Handoff pickup commit boundary: a post-claim Held/Blocked outcome is still reported as claimed and commits ownership", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+  const heldState = { ...state, unit: "Finance" as Unit, hat: FINANCE_HAT, actionName: "price", stage: "handoff_held", awaiting: "value_context_more" } as WorkState;
+  let handlerRan = 0;
+  const result = await runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => {
+    handlerRan++;
+    return { outcome: "claimed", state: heldState };
+  });
+
+  assert.strictEqual(handlerRan, 1, "the handler runs exactly once");
+  assert.strictEqual(result.stage, "handoff_held", "the Held outcome is the committed state");
+  assert.strictEqual(result.unit, "Finance", "destination ownership is committed even though the outcome is Held");
+  assert.strictEqual(result.awaiting, "value_context_more", "the Held state's staged interaction is the committed one");
+  assert.deepStrictEqual(state, before, "the original WorkState is preserved; only the candidate is committed");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 1, "the transfer Activity entry is written once after the successful claim");
+});
+
+test("Handoff pickup commit boundary: a thrown pre-claim handler produces no transfer Activity entry and no committed candidate ownership", async (t) => {
+  const calls = mockNotion(t, { "handoff-pickup": pickupHandoffPage("handoff-pickup", "Finance", FINANCE_HAT) });
+  const state = pickupBaseState({ unit: "Strategy", hat: STRATEGY_HAT, actionName: "diagnose" });
+  const before = clone(state);
+
+  await assert.rejects(
+    () =>
+      runWithAdoptedOwnership(fakeEnv(), state, "Finance", async () => {
+        throw new Error("handler blew up before claiming");
+      }),
+    /handler blew up before claiming/,
+    "a thrown handler propagates instead of committing",
+  );
+
+  assert.deepStrictEqual(state, before, "a thrown handler commits nothing -- the original WorkState is preserved");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0, "no transfer Activity entry is written when the handler throws");
 });

@@ -1,5 +1,6 @@
 import type { Env, Unit, WorkState } from "../../types";
 import type { ResolvedActionSkillSet } from "../../platform/skillRegistry";
+import type { PickupResult } from "../unitManifest";
 import { getPage, plainText, richText, richTextLong, select, title, updatePage } from "../../notion";
 import { generate, generateWithOutcome, type GeneratePromptParts } from "../../ai";
 import { logActivity } from "../../log";
@@ -791,7 +792,7 @@ export async function handleDirectRequestClarification(env: Env, state: WorkStat
   return handleDirectRequest(env, state, text, skills);
 }
 
-export async function handlePickup(env: Env, state: WorkState, skills: ResolvedActionSkillSet): Promise<WorkState> {
+export async function handlePickup(env: Env, state: WorkState, skills: ResolvedActionSkillSet): Promise<PickupResult> {
   // Lifecycle guard: a WorkSession whose proposal is already in Martin's
   // approval/refinement lifecycle must never re-enter pickup and diagnosis.
   // The Handoff claim below only checks the Notion Status, so a Handoff
@@ -812,7 +813,7 @@ export async function handlePickup(env: Env, state: WorkState, skills: ResolvedA
       outcome: "Blocked",
       workId: state.workId,
     });
-    return state;
+    return { outcome: "refused", state };
   }
 
   // Idempotency guard: re-verifies the Handoff's live Status and claims it
@@ -831,7 +832,7 @@ export async function handlePickup(env: Env, state: WorkState, skills: ResolvedA
       decisionRationale: claim.reason,
       outcome: "Blocked",
     });
-    return state;
+    return { outcome: "refused", state };
   }
 
   await startWorkStatus(env, state, HAT_NAME, strategyProgressHeader(state, "picking up a Handoff"), "Reading the Sales -> Strategy Handoff");
@@ -864,7 +865,7 @@ export async function handlePickup(env: Env, state: WorkState, skills: ResolvedA
     );
     state.stage = "strategy_blocked";
     state.awaiting = "strategy_clarification";
-    return state;
+    return { outcome: "claimed", state };
   }
 
   state.entityToken = evalResult.contract.entityToken;
@@ -976,7 +977,7 @@ export async function handlePickup(env: Env, state: WorkState, skills: ResolvedA
     }
   }
   if (pickupDefects.length > 0) {
-    return handleBlocked(env, state, pickupDefects.join("\n"));
+    return { outcome: "claimed", state: await handleBlocked(env, state, pickupDefects.join("\n")) };
   }
 
   // Now authorized (identity architecture decision recorded in Notion,
@@ -1017,7 +1018,7 @@ export async function handlePickup(env: Env, state: WorkState, skills: ResolvedA
 
   // The status message was started at the claim above, so the reads already
   // show; the diagnosis continues it rather than sending a second one.
-  return runDiagnosis(env, state, skills);
+  return { outcome: "claimed", state: await runDiagnosis(env, state, skills) };
 }
 
 /**

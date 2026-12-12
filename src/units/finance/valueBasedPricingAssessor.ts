@@ -1,5 +1,6 @@
 import type { Env, WorkState, ValueAtStake } from "../../types";
 import type { ResolvedActionSkillSet } from "../../platform/skillRegistry";
+import type { PickupResult } from "../unitManifest";
 import { getPage, plainText, richText, richTextLong, select, title } from "../../notion";
 import { generate, type GeneratePromptParts } from "../../ai";
 import { logActivity } from "../../log";
@@ -419,7 +420,7 @@ export async function handleDirectRequestContext(env: Env, state: WorkState, tex
   });
 }
 
-export async function handlePickup(env: Env, state: WorkState, _skills: ResolvedActionSkillSet): Promise<WorkState> {
+export async function handlePickup(env: Env, state: WorkState, _skills: ResolvedActionSkillSet): Promise<PickupResult> {
   // Follows wherever this session's home chat/thread already is (Martin's
   // DM by default -- see discoverPendingHandoffsForUnit) rather than
   // forcing Finance's own topic, so every Unit/Hat's work reaches him in
@@ -442,7 +443,7 @@ export async function handlePickup(env: Env, state: WorkState, _skills: Resolved
       decisionRationale: claim.reason,
       outcome: "Blocked",
     });
-    return state;
+    return { outcome: "refused", state };
   }
 
   // Business context is reconstructed BEFORE judgeQuote's own logic, so a
@@ -477,17 +478,17 @@ export async function handlePickup(env: Env, state: WorkState, _skills: Resolved
     );
     state.stage = "handoff_held";
     state.awaiting = "value_context_more";
-    return state;
+    return { outcome: "claimed", state };
   }
 
-  return judgeQuote(env, state, {
+  return { outcome: "claimed", state: await judgeQuote(env, state, {
     entityToken: evalResult.contract.entityToken,
     matterToken: evalResult.contract.matterToken ?? "",
     judgmentContext: evalResult.contract.sanitizedContext,
     financeThreadId,
     awaitingOnInsufficient: "value_context_more",
     activityLabel: "picked up the quote request",
-  });
+})};
 }
 
 /**

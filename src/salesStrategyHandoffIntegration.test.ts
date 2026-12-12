@@ -516,7 +516,7 @@ test("Sales -> Strategy seam: the real writer's Handoff record is claimed and re
     awaiting: undefined,
     handoffId: CREATED_HANDOFF_ID,
   };
-  const picked = await handlePickup(env, strategyState, STRATEGY_SKILLS);
+  const picked = (await handlePickup(env, strategyState, STRATEGY_SKILLS)).state;
 
   // Lifecycle: exactly one claim (Pending -> Picked-up); the incoming Handoff
   // is never closed before Martin's decision.
