@@ -1038,7 +1038,7 @@ test("Marketing empty-output guard: a final drafting result that is missing, non
 test("Marketing empty-output guard: approving a draft whose stored content is missing, empty or blank is refused before evidence, Result approval, Complete Activity, output capture, completion or Handoff closure", async (t) => {
   const capture = { logBodies: [] as string[], notionUrls: [] as string[] };
   const sentTexts = mockTelegramFetch(t, capture);
-  const badDrafts: (string | undefined)[] = [undefined, "", "   "];
+  const badDrafts: unknown[] = [undefined, 42, "", "   "];
 
   for (const bad of badDrafts) {
     capture.logBodies.length = 0;
@@ -1094,7 +1094,7 @@ test("Marketing empty-output guard: approving a draft whose stored content is mi
 test("Marketing empty-output guard: approving a paid-media action whose description is missing, empty or blank is refused before spend evidence, Complete Activity, output capture, completion or a next-step offer", async (t) => {
   const capture = { logBodies: [] as string[], notionUrls: [] as string[] };
   const sentTexts = mockTelegramFetch(t, capture);
-  const badDescriptions: (string | undefined)[] = [undefined, "", "   "];
+  const badDescriptions: unknown[] = [undefined, 42, "", "   "];
 
   for (const bad of badDescriptions) {
     capture.logBodies.length = 0;
