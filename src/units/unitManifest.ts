@@ -55,8 +55,21 @@ export type EntryHandler<A extends string = string> = (
  * EntryHandler: it reconstructs Handoff context first. It receives the Skills
  * its recorded Action declared, resolved and integrity-verified exactly as an
  * entry would -- empty for an Action that declares none.
+ *
+ * Every handler must report its actual claim outcome at its existing claim
+ * boundary: `claimed` when it crossed the Handoff claim boundary (even if
+ * later processing returns a Held or Blocked WorkState), `refused` when it
+ * refused before claiming. A successful business result is not the same as a
+ * successful pickup claim.
  */
-export type PickupHandler = (env: Env, state: WorkState, skills: ResolvedActionSkillSet) => Promise<WorkState>;
+export type PickupOutcome = "claimed" | "refused";
+
+export interface PickupResult {
+  outcome: PickupOutcome;
+  state: WorkState;
+}
+
+export type PickupHandler = (env: Env, state: WorkState, skills: ResolvedActionSkillSet) => Promise<PickupResult>;
 
 /**
  * How a Unit takes in Handoffs addressed to it. Declared on the Unit's

@@ -314,7 +314,7 @@ test("Work crosses Sales -> Strategy -> Finance -> Sales and the Matter still re
     },
   });
 
-  const state = workState({ matterId: MATTER_A, handoffId: "hs-strategy" });
+  let state = workState({ matterId: MATTER_A, handoffId: "hs-strategy" });
   await simulateWorkSave(world, state);
   const originWorkId = state.workId;
 
@@ -325,7 +325,10 @@ test("Work crosses Sales -> Strategy -> Finance -> Sales and the Matter still re
   ];
   for (const hop of route) {
     state.handoffId = hop.handoffId;
-    await runWithAdoptedOwnership(world.env, state, hop.unit, async (adopted) => adopted);
+    state = await runWithAdoptedOwnership(world.env, state, hop.unit, async (adopted) => ({
+      outcome: "claimed",
+      state: adopted,
+    }));
     // Production saves after every adoption (WorkSession.execute -> save).
     await simulateWorkSave(world, state);
     assert.strictEqual(state.workId, originWorkId, `workId must never change at a Unit boundary (${hop.unit})`);
@@ -350,12 +353,15 @@ test("Handoff pickup does not create a second Work: handoff_workitem stays the H
   const world = fakeWorld();
   mockNotion(t, { pages: { "handoff-1": handoffPage("handoff-1", "Finance", FINANCE_HAT) } });
 
-  const state = workState({ matterId: MATTER_A, handoffId: "handoff-1" });
+  let state = workState({ matterId: MATTER_A, handoffId: "handoff-1" });
   await simulateWorkSave(world, state);
   // Exactly what the creating Unit and the discovery loop record.
   await world.env.STATE_KV.put("handoff_workitem:handoff-1", state.workId);
 
-  await runWithAdoptedOwnership(world.env, state, "Finance", async (adopted) => adopted);
+  state = await runWithAdoptedOwnership(world.env, state, "Finance", async (adopted) => ({
+    outcome: "claimed",
+    state: adopted,
+  }));
   await simulateWorkSave(world, state);
 
   assert.strictEqual(world.works.size, 1, "a pickup runs on the existing WorkSession");

@@ -31,7 +31,7 @@ import type { Env, Unit, WorkState } from "./types";
  *     -> stub.schedulePickup(kind)      (transport boundary; see below)
  *       -> schedulePickupAlarm          (src/sessionRouting.ts -- what WorkSession.schedulePickup does)
  *         -> dispatchScheduledPickup    (src/sessionRouting.ts -- what WorkSession.alarm() dispatches)
- *           -> runWithAdoptedOwnership  (src/handoffOwnership.ts -- ownership before handler)
+ *           -> runWithAdoptedOwnership  (src/handoffOwnership.ts -- staged adoption before the handler, commit + transfer Activity after the claim)
  *             -> runWithRecordedActionSkills  (src/runtime/actionSkills.ts -- Skills before handler)
  *               -> declaration.handler  (the Unit's own manifest-declared pickup handler)
  *
@@ -352,7 +352,7 @@ function recordingDeclaration(
   const handler: PickupHandler = async (env, state) => {
     seq.push("handler-entry");
     observed.push({ unit: state.unit, hat: state.hat, actionName: state.actionName, handoffId: state.handoffId });
-    return body(env, state, seq, observed);
+    return { outcome: "claimed", state: await body(env, state, seq, observed) };
   };
   return { handler };
 }
@@ -443,9 +443,9 @@ test("synthetic Unit: its declared pickup handler is selected and invoked throug
   assert.strictEqual(patchBodies.length, 0, "scheduling and dispatching a pickup never writes Handoff state -- only the handler does");
 });
 
-// --- B. Ownership adoption precedes handler execution -----------------------
+// --- B. Adoption precedes the handler; commit follows the claim ------------
 
-test("pickup adopts the Handoff destination as the Work's recorded ownership BEFORE the handler runs (production order, observed at runtime)", async (t) => {
+test("pickup adopts the Handoff destination on a staged candidate BEFORE the handler runs, and commits ownership plus the transfer Activity only after the claim", async (t) => {
   const seq: string[] = [];
   const observed: PickupObservation[] = [];
   // A variant declaration for a REGISTERED Unit -- the documented test seam on
@@ -472,34 +472,47 @@ test("pickup adopts the Handoff destination as the Work's recorded ownership BEF
   await env.STATE_KV.put(`handoff_workitem:${FINANCE_HANDOFF_ID}`, "work-chain-1");
 
   // The Work is owned by the SENDING Unit when discovery finds it. Adoption
-  // must move it to the destination before the handler observes it.
+  // must move it to the destination on the staged candidate before the handler
+  // observes it -- and only the CLAIMED candidate is ever committed.
   const state = strategyOwnedWork(FINANCE_HANDOFF_ID);
-  const before = { unit: state.unit, hat: state.hat, actionName: state.actionName };
-  assert.deepStrictEqual(before, { unit: STRATEGY_UNIT, hat: STRATEGY_HAT, actionName: STRATEGY_SENDING_ACTION });
+  const before = JSON.stringify(state);
+  const originalOwnership = { unit: state.unit, hat: state.hat, actionName: state.actionName };
+  assert.deepStrictEqual(originalOwnership, { unit: STRATEGY_UNIT, hat: STRATEGY_HAT, actionName: STRATEGY_SENDING_ACTION });
 
   const runners = runnersMirroringAlarm(env, state, declaration);
+  // Capture the state the runner commits (runWithAdoptedOwnership's return
+  // value); dispatchScheduledPickup itself only reports which Unit ran.
+  const financeRunner = runners[FINANCE_UNIT]!;
+  let committed: WorkState | undefined;
+  runners[FINANCE_UNIT] = async () => {
+    committed = (await financeRunner()) as WorkState;
+    return committed;
+  };
   const scheduled = await discoverPendingHandoffsForUnit(env, FINANCE_UNIT, declaration);
   assert.strictEqual(scheduled, 1);
   const ran = await dispatchScheduledPickup(storage, runners);
   assert.strictEqual(ran, FINANCE_UNIT);
 
-  // 1. Ownership really transferred -- the production Activity write names the
-  //    receiving Unit and the Handoff that moved the Work.
-  assert.ok(
-    seq.includes("activity-log-write"),
-    "adoption must write the ownership-transfer Activity record (production side effect)",
+  // 1. Ownership really transferred -- exactly ONE transfer Activity write,
+  //    naming the receiving Unit and the Handoff that moved the Work.
+  assert.strictEqual(
+    seq.filter((e) => e === "activity-log-write").length,
+    1,
+    "a claimed pickup writes the ownership-transfer Activity entry exactly once",
   );
+  assert.strictEqual(activityBodies.length, 1, "exactly one transfer Activity body is produced");
   const transfer = activityBodies[0];
   assert.ok(JSON.stringify(transfer).includes("Work ownership transferred"), "the Activity entry must be the transfer record");
   assert.ok(JSON.stringify(transfer).includes(FINANCE_UNIT), "the transfer record must name the receiving Unit");
   assert.ok(JSON.stringify(transfer).includes(FINANCE_HANDOFF_ID), "the transfer record must name the Handoff that moved it");
 
-  // 2. ORDER: the production Activity write (emitted by adoptHandoffOwnership)
-  //    happened strictly before the handler began. This is observed sequence,
-  //    not a source-text check.
+  // 2. ORDER: the handler entry precedes the transfer Activity write. The
+  //    destination is adopted on the staged candidate first (assertion 3),
+  //    but the transfer is only RECORDED after the handler has claimed --
+  //    observed sequence, not a source-text check.
   assert.ok(
-    seq.indexOf("activity-log-write") < seq.indexOf("handler-entry"),
-    `ownership adoption must complete before the handler starts; observed order: ${seq.join(" -> ")}`,
+    seq.indexOf("handler-entry") < seq.indexOf("activity-log-write"),
+    `the handler must run before the ownership transfer is recorded; observed order: ${seq.join(" -> ")}`,
   );
 
   // 3. The handler observed the ADOPTED ownership, not the sending Unit's.
@@ -507,18 +520,31 @@ test("pickup adopts the Handoff destination as the Work's recorded ownership BEF
   assert.strictEqual(observed[0].hat, FINANCE_HAT);
   assert.strictEqual(observed[0].actionName, FINANCE_PICKUP_ACTION, "the destination Action is the one adoption records for Access");
 
-  // 4. Adoption mutated the SAME Work state in place, and cleared the sending
-  //    Unit's staged interaction while keeping session infrastructure.
-  assert.strictEqual(state.unit, FINANCE_UNIT);
-  assert.strictEqual(state.hat, FINANCE_HAT);
-  assert.strictEqual(state.actionName, FINANCE_PICKUP_ACTION);
-  assert.strictEqual(state.awaiting, undefined, "the sending Unit's awaiting state must not travel");
-  assert.strictEqual(state.pendingActionSummary, undefined, "the sending Unit's staged approval must not travel");
-  assert.strictEqual(state.strategy?.pendingApproval, undefined, "the sending Unit's slice-staged approval must not travel");
-  assert.strictEqual(state.workStatusMessageId, undefined, "the sending Unit's live status bubble must not travel");
-  assert.strictEqual(state.chatId, 9999, "session infrastructure is deliberately retained");
-  assert.strictEqual(state.threadId, 100);
-  assert.strictEqual(state.workId, "work-chain-1", "the session identity is untouched -- ownership transfers, the session does not split");
+  // 4. The ORIGINAL WorkState is untouched: the sending Unit keeps its
+  //    ownership and its staged interaction until the claim commits.
+  assert.strictEqual(JSON.stringify(state), before, "the original WorkState is never mutated by the pickup");
+  assert.strictEqual(state.unit, STRATEGY_UNIT, "the original still records the sending Unit");
+  assert.strictEqual(state.hat, STRATEGY_HAT);
+  assert.strictEqual(state.actionName, STRATEGY_SENDING_ACTION);
+  assert.strictEqual(state.awaiting, "strategy_feedback", "the sending Unit's awaiting state stays intact on the original");
+  assert.ok(state.pendingActionSummary, "the sending Unit's staged approval stays intact on the original");
+  assert.ok(state.strategy?.pendingApproval, "the sending Unit's slice-staged approval stays intact on the original");
+  assert.strictEqual(state.workStatusMessageId, 4242, "the sending Unit's live status bubble stays intact on the original");
+
+  // 5. The COMMITTED candidate carries the receiving ownership with the
+  //    sending Unit's staged interaction cleared, and the session's own
+  //    infrastructure and identity retained.
+  assert.ok(committed, "the claimed pickup must commit a state");
+  assert.strictEqual(committed.unit, FINANCE_UNIT, "destination ownership is committed");
+  assert.strictEqual(committed.hat, FINANCE_HAT, "the destination Hat is committed");
+  assert.strictEqual(committed.actionName, FINANCE_PICKUP_ACTION, "the destination Action is committed for Access");
+  assert.strictEqual(committed.awaiting, undefined, "the sending Unit's awaiting state must not travel");
+  assert.strictEqual(committed.pendingActionSummary, undefined, "the sending Unit's staged approval must not travel");
+  assert.strictEqual(committed.strategy?.pendingApproval, undefined, "the sending Unit's slice-staged approval must not travel");
+  assert.strictEqual(committed.workStatusMessageId, undefined, "the sending Unit's live status bubble must not travel");
+  assert.strictEqual(committed.chatId, 9999, "session infrastructure is deliberately retained");
+  assert.strictEqual(committed.threadId, 100);
+  assert.strictEqual(committed.workId, "work-chain-1", "the session identity is untouched -- ownership transfers, the session does not split");
 });
 
 // --- C. A failed pickup stays Pending and the retry path re-attempts it ------
@@ -614,7 +640,7 @@ test("boundary: a Unit outside the real registry is refused by destination resol
     handler: async (_env, state) => {
       handlerRan++;
       seq.push("handler-entry");
-      return state;
+      return { outcome: "claimed", state };
     },
   };
 
@@ -645,7 +671,7 @@ test("boundary: a Unit outside the real registry is refused by destination resol
   const state = strategyOwnedWork(SYNTHETIC_HANDOFF_ID);
   const before = JSON.stringify(state);
   await assert.rejects(
-    () => runWithAdoptedOwnership(env, state, SYNTHETIC_UNIT, async (adopted) => adopted),
+    () => runWithAdoptedOwnership(env, state, SYNTHETIC_UNIT, async (adopted) => ({ outcome: "claimed", state: adopted })),
     /missing_manifest/,
     "adoption must fail closed on a Unit with no canonical manifest -- it never invents an organizational context",
   );

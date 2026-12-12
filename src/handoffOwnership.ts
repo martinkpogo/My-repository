@@ -4,6 +4,7 @@ import { workSessionContext } from "./access";
 import { deriveHandoffDestination } from "./checkHandoffs";
 import { recordWorkAction } from "./units/dispatch";
 import { logActivity } from "./log";
+import type { PickupResult } from "./units/unitManifest";
 
 /**
  * Cross-Unit Handoff pickup ownership -- the ONE place a WorkSession's
@@ -106,16 +107,32 @@ export const STAGED_INTERACTION_FIELDS: readonly StagedInteractionField[] = [
 ];
 
 /**
- * Reads the Handoff this Work was picked up from and adopts its destination
- * as this Work's recorded ownership. Mutates `state` in place only once the
- * whole destination has validated; returns the same state object.
- *
- * A destination identical to what the Work already records (the external
- * path, or a same-Unit continuation) is a strict no-op: no field is touched,
- * no Activity is written, so an already-correct session keeps behaving
- * exactly as it did.
+ * The outcome of adopting a Handoff's destination onto a WorkState: whether
+ * ownership actually changed, and the previous Unit/Hat for governance
+ * evidence. Mutates `state` in place; does NOT write the transfer Activity
+ * entry -- that is the caller's responsibility, written only after a
+ * successful claim.
  */
-export async function adoptHandoffOwnership(env: Env, state: WorkState, expectedUnit: Unit): Promise<WorkState> {
+interface AdoptionOutcome {
+  changed: boolean;
+  previousUnit: Unit | undefined;
+  previousHat: string | undefined;
+}
+
+/**
+ * Adopts the Handoff's destination facts as `state`'s recorded Unit/Hat/Action
+ * and clears the sending Unit's staged interactions, validating the whole
+ * destination against the manifest first. Mutates `state` in place only once
+ * the destination has validated; returns whether ownership actually changed.
+ *
+ * A destination identical to what the Work already records is a strict no-op:
+ * no field is touched, no Activity is written, `changed` is false.
+ */
+async function adoptDestinationOn(
+  state: WorkState,
+  env: Env,
+  expectedUnit: Unit,
+): Promise<AdoptionOutcome> {
   if (!state.handoffId) {
     throw new Error(
       `Work ${state.workId}: a ${expectedUnit} pickup ran with no Handoff recorded on the Work -- refusing to guess which destination owns it.`,
@@ -136,7 +153,9 @@ export async function adoptHandoffOwnership(env: Env, state: WorkState, expected
   }
 
   const { unit, hat, actionName } = destination;
-  if (state.unit === unit && state.hat === hat && state.actionName === actionName) return state;
+  if (state.unit === unit && state.hat === hat && state.actionName === actionName) {
+    return { changed: false, previousUnit: state.unit, previousHat: state.hat };
+  }
 
   // Validate the whole destination against a candidate first: if the
   // registered manifest does not declare this Hat/Action, recordWorkAction
@@ -153,35 +172,163 @@ export async function adoptHandoffOwnership(env: Env, state: WorkState, expected
   state.actionName = candidate.actionName;
   for (const field of STAGED_INTERACTION_FIELDS) clearStagedInteractionField(state, field);
 
-  // Governance evidence for the transfer itself: which Handoff moved it,
-  // from where to where. Written by the receiving Unit's area.
+  return { changed: true, previousUnit, previousHat };
+}
+
+/**
+ * Writes the governance evidence for an ownership transfer: which Handoff
+ * moved it, from where to where. Written by the receiving Unit's area.
+ */
+async function logOwnershipTransfer(
+  env: Env,
+  state: WorkState,
+  previousUnit: Unit | undefined,
+  previousHat: string | undefined,
+): Promise<void> {
   await logActivity(env, {
-    entry: `Work ownership transferred: ${previousUnit ?? "(unassigned)"}${previousHat ? `/${previousHat}` : ""} -> ${unit}/${hat}`,
+    entry: `Work ownership transferred: ${previousUnit ?? "(unassigned)"}${previousHat ? `/${previousHat}` : ""} -> ${state.unit}/${state.hat}`,
     type: "Activity",
-    area: unit,
-    activity: `Handoff ${state.handoffId} picked up by ${unit}; Work ${state.workId} now records that Unit, Hat and Action.`,
+    area: state.unit,
+    activity: `Handoff ${state.handoffId} picked up by ${state.unit}; Work ${state.workId} now records that Unit, Hat and Action.`,
     decisionRationale:
       "The Handoff's destination facts (To Unit / To Hat) are the source of truth for who owns the work, so the Work's recorded Unit/Hat/Action are updated to match at pickup -- every dispatch point (callback prefixes, awaiting replies, declared Skills, Access authority, the sessions index) resolves against the receiving Unit from here on.",
     outcome: "Complete",
     workId: state.workId,
   });
+}
 
+/**
+ * Reads the Handoff this Work was picked up from and adopts its destination
+ * as this Work's recorded ownership. Mutates `state` in place only once the
+ * whole destination has validated; returns the same state object.
+ *
+ * A destination identical to what the Work already records (the external
+ * path, or a same-Unit continuation) is a strict no-op: no field is touched,
+ * no Activity is written, so an already-correct session keeps behaving
+ * exactly as it did.
+ */
+export async function adoptHandoffOwnership(env: Env, state: WorkState, expectedUnit: Unit): Promise<WorkState> {
+  const adoption = await adoptDestinationOn(state, env, expectedUnit);
+  if (adoption.changed) {
+    await logOwnershipTransfer(env, state, adoption.previousUnit, adoption.previousHat);
+  }
   return state;
 }
 
 /**
- * The pickup boundary every scheduled runner wraps its handler in: adopt
- * the Handoff's destination as this Work's ownership, then run. Any failure
- * propagates before `run` is called, which is what makes it fail closed --
- * the handler never runs on a session still recorded as the sending Unit,
- * and nothing partial is saved.
+ * Maps what `WorkSession.runUnderRecordedSkills` returned for a pickup into
+ * an explicit `PickupResult`.
+ *
+ * WHY THIS EXISTS. `runUnderRecordedSkills` is shared with the three
+ * non-pickup callers (awaiting replies and research continuations), so when
+ * Hat resolution or the recorded Action's Skill resolution fails it returns
+ * the WorkState it was given, cast to its type parameter -- exactly right for
+ * those callers, but not a PickupResult. Fed to `runWithAdoptedOwnership`
+ * unadapted, such a value has no `outcome`, and a missing `outcome` must
+ * never be read as "not refused": that is how a Skill refusal once became a
+ * transfer Activity entry for a claim that never happened.
+ *
+ * THE MAPPING. The wrapper's refusal fallback is the very state object it
+ * was handed (`state as unknown as T`), so identity with the staged state
+ * the pickup passed in is precisely "no handler result exists" -- that
+ * becomes an explicit refusal. Anything else is the handler's own
+ * `PickupResult`, passed through for `runWithAdoptedOwnership` to validate
+ * strictly before anything is written or committed.
+ */
+export function pickupResultFromSkillRun(raw: unknown, state: WorkState): PickupResult {
+  if (raw === state) return { outcome: "refused", state };
+  return raw as PickupResult;
+}
+
+/**
+ * Fail-closed validation of a pickup's result: only an explicit, well-formed
+ * `PickupResult` may decide what commits. A result that is not an object, an
+ * unknown `outcome`, or a `claimed`/`refused` result carrying no WorkState
+ * throws BEFORE the transfer Activity entry is written and BEFORE the
+ * candidate is returned for saving -- so a malformed result can never be
+ * interpreted as a successful claim.
+ *
+ * The WorkState itself must also be a well-formed record of THE Work being
+ * processed (the required fields of `WorkState` in src/types.ts):
+ * `workId` a non-empty string, `chatId` a valid number, `stage` a non-empty
+ * string -- and `workId` must name the very Work this pickup ran for, so a
+ * result carrying a different Work's identity can never be persisted in
+ * place of this one.
+ */
+function assertValidPickupResult(result: unknown, workId: string): asserts result is PickupResult {
+  const malformed = (why: string) =>
+    new Error(`Handoff pickup produced an invalid PickupResult (${why}) -- refusing to treat it as a claim, so no ownership is committed and no transfer Activity is written.`);
+  if (!result || typeof result !== "object") {
+    throw malformed(`value ${String(result)}`);
+  }
+  const { outcome, state } = result as Partial<PickupResult>;
+  if (outcome !== "claimed" && outcome !== "refused") {
+    throw malformed(`unknown outcome ${JSON.stringify(outcome)}`);
+  }
+  if (!state || typeof state !== "object") {
+    throw malformed(`"${outcome}" result without a WorkState`);
+  }
+  const work = state as Partial<WorkState>;
+  if (typeof work.workId !== "string" || work.workId.length === 0) {
+    throw malformed(`WorkState without a workId`);
+  }
+  if (typeof work.chatId !== "number" || !Number.isFinite(work.chatId)) {
+    throw malformed(`WorkState with an invalid chatId ${JSON.stringify(work.chatId)}`);
+  }
+  if (typeof work.stage !== "string" || work.stage.length === 0) {
+    throw malformed(`WorkState without a stage`);
+  }
+  if (work.workId !== workId) {
+    throw malformed(`WorkState for Work ${JSON.stringify(work.workId)}, not the Work this pickup is processing (${JSON.stringify(workId)})`);
+  }
+}
+
+/**
+ * The pickup boundary every scheduled runner wraps its handler in: adopt the
+ * Handoff's destination as this Work's ownership on an independent staged
+ * candidate, run the handler against it, and commit ownership (plus the
+ * transfer Activity entry) only after a successful claim.
+ *
+ * If the handler reports `refused`, the original WorkState is returned
+ * unchanged -- no ownership mutation, no staged-interaction clearing, no
+ * transfer Activity entry, and no candidate mutation is committed.
+ *
+ * If the handler reports `claimed`, the handler's resulting WorkState is
+ * returned and the transfer Activity entry is written once, after the
+ * successful claim result. The result itself is validated first
+ * (`assertValidPickupResult`): anything that is not an explicit, well-formed
+ * PickupResult -- including a malformed WorkState or one carrying a
+ * different Work's identity -- throws instead of being read as a claim.
+ *
+ * Any failure (a destination that cannot be established, an unregistered
+ * Hat/Action) propagates before the handler runs, which is what makes it
+ * fail closed -- nothing is claimed or persisted and the Handoff stays
+ * Pending.
  */
 export async function runWithAdoptedOwnership(
   env: Env,
   state: WorkState,
   expectedUnit: Unit,
-  run: (state: WorkState) => Promise<WorkState>,
+  run: (state: WorkState) => Promise<PickupResult>,
 ): Promise<WorkState> {
-  const adopted = await adoptHandoffOwnership(env, state, expectedUnit);
-  return run(adopted);
+  // Preserve the original WorkState; the handler runs against an independent
+  // staged candidate so a refusal commits nothing.
+  const original = state;
+  const candidate = structuredClone(state);
+  const adoption = await adoptDestinationOn(candidate, env, expectedUnit);
+  const result = await run(candidate);
+  // Reject an invalid or unknown result BEFORE anything is written or
+  // committed: no transfer Activity, no candidate ownership, no staged-
+  // interaction clearing can happen on the strength of a malformed value,
+  // and the result must be a well-formed WorkState of THIS Work.
+  assertValidPickupResult(result, candidate.workId);
+  if (result.outcome === "refused") {
+    return original;
+  }
+  // claimed: commit the candidate (ownership already adopted on it) and write
+  // the transfer Activity entry once, after the successful claim result.
+  if (adoption.changed) {
+    await logOwnershipTransfer(env, candidate, adoption.previousUnit, adoption.previousHat);
+  }
+  return result.state;
 }

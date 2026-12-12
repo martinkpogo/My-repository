@@ -399,7 +399,7 @@ async function createV1(
     env = fakeEnv({ STATE_KV: kvWithGoogleAccount().kv });
     (world as any).googleCalls = google;
   }
-  const state = await handleProposalHandoffPickup(env, fakeState(stateOverrides), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(env, fakeState(stateOverrides), NO_ACTION_SKILLS)).state;
   return { world, env, state };
 }
 
@@ -438,7 +438,7 @@ test("1b. A Handoff picked up with no continuing WorkSession (only handoffId in 
   assert.strictEqual((freshState as any).entityName, undefined);
   assert.strictEqual((freshState as any).matterName, undefined);
 
-  const state = await handleProposalHandoffPickup(env, freshState, NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(env, freshState, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(proposals(world).length, 1, "pickup must succeed and produce the canonical Proposal without any continuing-session identity");
   assert.strictEqual(state.sales?.proposal?.proposalId, "PROP-7");
@@ -452,9 +452,9 @@ test("2. Reprocessing HO-64 is idempotent -- no second record, no new Version, s
 
   // Same WorkSession reprocesses (e.g. HO-64 set back to Pending by hand).
   world.pages.get(HO64_ID)!.properties.Status = { select: { name: "Pending" } };
-  const again = await handleProposalHandoffPickup(env, state, NO_ACTION_SKILLS);
+  const again = (await handleProposalHandoffPickup(env, state, NO_ACTION_SKILLS)).state;
   // A fresh WorkSession with no memory of the Proposal also reprocesses.
-  const fresh = await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS);
+  const fresh = (await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(proposals(world).length, 1, "reprocessing must never create a duplicate Proposal");
   const rec = proposals(world)[0];
@@ -470,7 +470,7 @@ test("2. Reprocessing HO-64 is idempotent -- no second record, no new Version, s
 test("2b. A Proposal for the same Matter not linked to HO-64 is ambiguous -- fails closed, no new record", async (t) => {
   const world = installWorld(t);
   world.pages.set("stray", { id: "stray", url: "u", parent: "proposals-ds", properties: { "Matter Token": rt("MAT-20"), Handoff: { relation: [] } } });
-  const state = await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS)).state;
   assert.strictEqual(proposals(world).length, 1, "only the pre-existing stray record");
   assert.match(state.blockedReason ?? "", /cannot deterministically associate/);
   assert.strictEqual(text(world.pages.get(HO64_ID)!.properties.Status), "Held");
@@ -831,7 +831,7 @@ test("17. No Handoff of any kind (including Sales -> Sales) is created anywhere 
 
 test("18a. HO-64 that cannot be resolved fails closed", async (t) => {
   const world = installWorld(t);
-  const state = await handleProposalHandoffPickup(fakeEnv(), fakeState({ handoffId: "missing-handoff" }), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(fakeEnv(), fakeState({ handoffId: "missing-handoff" }), NO_ACTION_SKILLS)).state;
   assert.strictEqual(proposals(world).length, 0);
   assert.match(state.blockedReason ?? "", /could not be resolved/);
 });
@@ -839,7 +839,7 @@ test("18a. HO-64 that cannot be resolved fails closed", async (t) => {
 test("18b. A missing or ambiguous Finance quote fails closed and holds the Handoff", async (t) => {
   for (const facts of ["Rationale: something", "Authoritative quote: GHS 420000\nAuthoritative quote: GHS 400000\nRationale: x", "Authoritative quote: 420000\nRationale: no currency", "Authoritative quote: GHS 420000"]) {
     const world = installWorld(t, { ho64: ho64Props({ "Verified Facts & Sources": rt(facts) }) });
-    const state = await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS);
+    const state = (await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS)).state;
     assert.strictEqual(proposals(world).length, 0, facts);
     assert.match(state.blockedReason ?? "", /missing or ambiguous/, facts);
     assert.strictEqual(text(world.pages.get(HO64_ID)!.properties.Status), "Held", facts);
@@ -858,7 +858,7 @@ test("18c. Missing token fields fail closed", async (t) => {
       },
     }),
   });
-  const state = await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS)).state;
   assert.strictEqual(proposals(world).length, 0);
   assert.match(state.blockedReason ?? "", /Matter token/);
 });
@@ -922,14 +922,14 @@ test("18g-2. A Proposal ID without a prefix is still bound by its number", async
 
 test("18h. A non-Finance Handoff is refused (never routed through this path)", async (t) => {
   const world = installWorld(t, { ho64: ho64Props({ "From Unit": { select: { name: "Sales" } }, "From Hat": rt("Sales Executive") }) });
-  const state = await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS)).state;
   assert.strictEqual(proposals(world).length, 0);
   assert.match(state.blockedReason ?? "", /not a Finance/);
 });
 
 test("19. Missing Telegram Conversation stream configuration fails closed -- nothing is written", async (t) => {
   const world = installWorld(t);
-  const state = await handleProposalHandoffPickup(fakeEnv({ WORKSPACE_TOPIC_ID: undefined }), fakeState(), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(fakeEnv({ WORKSPACE_TOPIC_ID: undefined }), fakeState(), NO_ACTION_SKILLS)).state;
   assert.strictEqual(proposals(world).length, 0);
   assert.match(state.blockedReason ?? "", /Telegram Conversation \(Workspace\) stream is not configured/);
   assert.strictEqual(text(world.pages.get(HO64_ID)!.properties.Status), "Pending", "left Pending so it retries once configured");
@@ -1049,7 +1049,7 @@ test("S8. The attestation Strategy really produces for a Handoff-originated prop
 
 test("S4. Reprocessing an existing Proposal without verification does not re-hydrate Strategy facts, so no new Version can be built from them", async (t) => {
   const { world, env } = await createV1(t);
-  const fresh = await handleProposalHandoffPickup(env, fakeState({ strategy: { proposalTokenSafety: undefined } }), NO_ACTION_SKILLS);
+  const fresh = (await handleProposalHandoffPickup(env, fakeState({ strategy: { proposalTokenSafety: undefined } }), NO_ACTION_SKILLS)).state;
   assert.strictEqual(proposals(world).length, 1);
   assert.strictEqual(fresh.sales?.proposal?.facts, undefined);
   await handleSalesProposalDecision(env, fresh, 7, 1, "revise");
@@ -1175,7 +1175,7 @@ test("Ifx. Integration: a real Finance quote approval writes the Handoff a fresh
   await installSatisfiedResultReview(freshSales, declaredResultContract(salesManifest, "proposal_draft"), [{ kind: "proposal_record", ref: "PROP-fixture" }]);
   // The approval binds to the KIND of evidence the Result rests on (2026-11-14), so the fixture records the same kind the handler under test records.
 
-  const salesState = await handleProposalHandoffPickup(env, freshSales, NO_ACTION_SKILLS);
+  const salesState = (await handleProposalHandoffPickup(env, freshSales, NO_ACTION_SKILLS)).state;
   assert.ok(!salesState.blockedReason, `pickup must succeed: ${salesState.blockedReason}`);
   assert.strictEqual(salesState.sales?.proposal?.entityToken, "E-20", "entityToken taken from the Handoff");
   assert.strictEqual(salesState.sales?.proposal?.matterToken, "MAT-20", "matterToken taken from the Handoff");
@@ -1215,7 +1215,7 @@ test("Ifx. Integration: a real Finance quote approval writes the Handoff a fresh
   assert.strictEqual(text(world.pages.get(fsHandoff!.id)!.properties.Status), "Closed");
 
   // Idempotent on reprocessing: still one Proposal, byte-identical content
-  const again = await handleProposalHandoffPickup(env, { ...freshSales }, NO_ACTION_SKILLS);
+  const again = (await handleProposalHandoffPickup(env, { ...freshSales }, NO_ACTION_SKILLS)).state;
   assert.ok(!again.blockedReason, `reprocessing must stay clean: ${again.blockedReason}`);
   assert.strictEqual(proposals(world).length, 1, "reprocessing must never create a second Proposal");
   assert.strictEqual(text(proposals(world)[0].properties["Proposal Content"]), content, "content unchanged on reprocess");
@@ -1256,7 +1256,7 @@ test("Ifc. Integration: a marked but malformed Finance block fails closed on its
   for (const { inner, reason } of cases) {
     const facts = `${strategyBlock(approvedStrategyProposal())}\n\n${financeBlock(inner)}`;
     const world = installWorld(t, { ho64: ho64Props({ "Verified Facts & Sources": rt(facts) }) });
-    const state = await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS);
+    const state = (await handleProposalHandoffPickup(fakeEnv(), fakeState(), NO_ACTION_SKILLS)).state;
 
     assert.strictEqual(proposals(world).length, 0, inner);
     assert.match(state.blockedReason ?? "", /missing or ambiguous/, inner);
@@ -1477,7 +1477,7 @@ test("Google Doc 0. The approved message carries the Doc link and none of the Pr
   const { kv, store } = kvWithGoogleAccount();
   const env = fakeEnv({ STATE_KV: kv });
 
-  const state = await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS)).state;
 
   const content = state.sales!.proposal!.versions[0].content;
   const approved = world.telegram.map((m) => m.text).join("");
@@ -1543,7 +1543,7 @@ test("Google Doc 5. A revision updates the SAME Doc: clean v2 on top, v1->v2 red
   const calls = withGoogleFake(t);
   const { kv, store } = kvWithGoogleAccount();
   const env = fakeEnv({ STATE_KV: kv });
-  const state = await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS)).state;
   const v1 = state.sales!.proposal!.versions[0].content;
   const creates = () => calls.filter((c) => c.method === "POST" && c.url.endsWith("/drive/v3/files")).length;
   assert.strictEqual(creates(), 2, "folder + one Doc");
@@ -1572,7 +1572,7 @@ test("Google Doc 6. If the Doc cannot be brought to the new version, its link is
   const calls = withGoogleFake(t);
   const { kv, store } = kvWithGoogleAccount();
   const env = fakeEnv({ STATE_KV: kv });
-  const state = await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS);
+  const state = (await handleProposalHandoffPickup(env, fakeState(), NO_ACTION_SKILLS)).state;
   const inner = globalThis.fetch;
   globalThis.fetch = (async (url: any, init?: any) => (String(url).includes(":batchUpdate") ? new Response("{}", { status: 500 }) : inner(url, init))) as typeof fetch;
   t.after(() => {

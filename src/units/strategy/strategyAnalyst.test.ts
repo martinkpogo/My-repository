@@ -866,8 +866,7 @@ test("3. Strategy picks up a Pending Handoff", async (t) => {
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.ok(result.strategy?.question, "the strategic question/context must be populated from the Handoff");
   assert.notStrictEqual(result.stage, "awaiting_pickup", "pickup must actually progress the work item");
   assert.ok(log.handoffPatchBodies.some((p) => p.properties?.Status?.select?.name === "Picked-up"), "the claim step must set Picked-up");
@@ -896,8 +895,7 @@ test("WP4a. A Matter already at or beyond the transition makes NO Status write -
     env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
     const state = fakeState();
 
-    const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+    const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
     assert.strictEqual(log.matterPatchBodies.length, 0, `a Matter already at '${status}' must not be written at pickup`);
     assert.ok(
       !log.sentTexts.some((m) => m.includes("expected 'Qualified' -- not advanced.")),
@@ -913,8 +911,7 @@ test("WP4b. A Matter at 'Open' makes NO write, reports the exact Operations noti
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(log.matterPatchBodies.length, 0, "only Qualified may advance -- an 'Open' Matter must not be written");
   const notice = log.sentTexts.find((m) => m.includes("expected 'Qualified' -- not advanced."));
   assert.ok(notice, "the not-advanced Operations notice was sent");
@@ -1026,8 +1023,7 @@ test("3c. Handoff pickup BLOCKS when the Handoff's opaque token pair doesn't res
   } as any;
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked", "the defect stops the pickup via the existing handleBlocked path");
   assert.strictEqual(result.awaiting, "strategy_clarification");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "no diagnosis is produced");
@@ -1078,8 +1074,7 @@ test("WP2a. An unusable source-boundary attestation stops the pickup before any 
   env.AI = ai;
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.awaiting, "strategy_clarification", "the existing handleBlocked stop -- no new hold mechanism");
   assert.strictEqual(calls(), 0, "ZERO AI calls on the fail-fast path");
@@ -1097,8 +1092,7 @@ test("WP2b. A missing Commercial Value Evidence block stops the pickup before an
   env.AI = ai;
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.awaiting, "strategy_clarification");
   assert.strictEqual(calls(), 0, "ZERO AI calls on the fail-fast path");
@@ -1116,8 +1110,7 @@ test("WP2c. Two defects at once are BOTH named -- one per line, in plain words",
   env.AI = ai;
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(calls(), 0, "ZERO AI calls on the fail-fast path");
   const held = log.sentTexts.find((m) => m.includes("Strategy diagnosis held"));
@@ -1139,8 +1132,7 @@ test("WP2d. A direct_request with no Commercial Value Evidence block is NOT bloc
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState({ entryType: "direct_request" });
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.notStrictEqual(result.stage, "strategy_blocked", "direct_request is exempt from the Commercial Value Evidence check, mirroring both proposal-gate checks -- a direct request carries no Sales -> Strategy Handoff to read a block from");
   assert.notStrictEqual(result.stage, "awaiting_pickup", "pickup actually progressed");
   assert.ok(result.strategy?.question, "the diagnosis pipeline ran past the fail-fast check");
@@ -1167,8 +1159,7 @@ test("WP3. A gate-blocked diagnosis tells the caller the Outbound Data Gate refu
   } as any;
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.awaiting, "strategy_clarification");
   assert.strictEqual(aiCalls, 0, "the gate blocks before any provider executes -- ZERO AI calls");
@@ -1200,8 +1191,7 @@ test("Required Next Action content is folded into the diagnosis context, not sil
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.match(result.strategy?.context ?? "", /evidence-bounded framing/, "guidance written into Required Next Action must reach the diagnosis input");
 });
 
@@ -1211,8 +1201,7 @@ test("4. Strategy refuses a Handoff already Picked-up", async (t) => {
   env.AI = forbiddenAi();
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.diagnosis, undefined, "must not process a Handoff that isn't genuinely Pending");
   assert.strictEqual(log.handoffPatchBodies.length, 0, "no Notion write should occur -- refused before any processing");
 });
@@ -1283,8 +1272,7 @@ test("6. Strategy can place a blocked case on Held", async (t) => {
   env.AI = fakeAi({ sufficient: false, blockedCategory: "ambiguous_question", blockedReason: "The strategic question could mean either a pricing problem or a delivery problem -- materially different diagnoses follow from each." });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.awaiting, "strategy_clarification");
   const heldPatch = lastHandoffPatch(log);
@@ -1298,8 +1286,7 @@ test("Insufficient evidence blocks rather than inventing a diagnosis", async (t)
   env.AI = fakeAi({ sufficient: false, blockedCategory: "insufficient_evidence", blockedReason: "No evidence is supplied connecting the stated symptom to any business condition -- cannot responsibly diagnose." });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   const heldPatch = lastHandoffPatch(log);
   assert.match(heldPatch.properties["Open Questions"].rich_text[0].text.content, /No evidence is supplied/);
@@ -1314,8 +1301,7 @@ test("Unsupported causation is rejected -- runtime overrides sufficient: true", 
   });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked", "a recommendation resting on unsupported causation must never be delivered as-is");
   const heldPatch = lastHandoffPatch(log);
   assert.match(heldPatch.properties["Open Questions"].rich_text[0].text.content, /causation/i);
@@ -1452,8 +1438,7 @@ test("Pickup: supported cause + supported direction proceeds to a proposal for M
   const env = fakeEnv();
   env.AI = fakeAi({ ...SUFFICIENT_DIAGNOSIS, directionSupport: { supported: true, dependsOnUnsupportedCause: false } });
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "awaiting_intervention_approval");
   assert.strictEqual(result.strategy!.diagnosis!.diagnosis!.cause, SUFFICIENT_DIAGNOSIS.diagnosis!.cause, "a supported cause is not relabelled");
 });
@@ -1463,8 +1448,7 @@ test("Pickup: unsupported cause + independently supported direction proceeds, an
   const env = fakeEnv();
   env.AI = fakeAi({ ...UNPROVEN_CAUSE_DIAGNOSIS, directionSupport: { supported: true, dependsOnUnsupportedCause: false } });
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "awaiting_intervention_approval", "an independently supported direction proceeds although the cause is unresolved");
   const diagnosis = result.strategy?.diagnosis!;
   assert.strictEqual(diagnosis.diagnosis!.causationSupported, false, "causationSupported keeps its meaning");
@@ -1479,8 +1463,7 @@ test("Pickup: unsupported cause + direction that materially depends on it is blo
   const env = fakeEnv();
   env.AI = fakeAi({ ...UNPROVEN_CAUSE_DIAGNOSIS, directionSupport: { supported: true, dependsOnUnsupportedCause: true } });
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.proposal, undefined);
   const held = lastHandoffPatch(log);
@@ -1493,8 +1476,7 @@ test("Pickup: a direction with insufficient support is blocked -- it does not pr
   const env = fakeEnv();
   env.AI = fakeAi({ ...SUFFICIENT_DIAGNOSIS, directionSupport: { supported: false, dependsOnUnsupportedCause: false } });
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.proposal, undefined);
   assert.match(lastHandoffPatch(log).properties["Open Questions"].rich_text[0].text.content, /direction itself is not sufficiently supported/);
@@ -1504,7 +1486,7 @@ test("Pickup: with no recommendation, the existing no-recommendation path is unc
   mockFetch(t);
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.strictEqual(result.strategy?.proposal, undefined);
 });
@@ -1550,7 +1532,7 @@ test("8. Pending retry can be picked up again exactly once", async (t) => {
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
   const state = fakeState();
 
-  const first = await handlePickup(env, state, STRATEGY_SKILLS);
+  const first = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.notStrictEqual(first.stage, "awaiting_pickup");
   const afterFirst = log.handoffPatchBodies.length;
 
@@ -1559,7 +1541,7 @@ test("8. Pending retry can be picked up again exactly once", async (t) => {
   // record is now Picked-up/Closed (per the mock's static initialStatus,
   // simulating the real post-claim state), so a second call must refuse.
   const secondLog = mockFetch(t, { initialStatus: "Closed" });
-  const second = await handlePickup(env, state, STRATEGY_SKILLS);
+  const second = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(secondLog.handoffPatchBodies.length, 0, "the second pickup must not process anything");
   void afterFirst;
   void second;
@@ -1571,8 +1553,7 @@ test("9. A recommended diagnosis develops a full Strategic Intervention Proposal
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "awaiting_intervention_approval");
   assert.strictEqual(result.strategy?.approvalState, "AWAITING_INTERVENTION_APPROVAL");
   assert.ok(result.strategy?.proposal, "a strategyProposal must be set");
@@ -1596,8 +1577,7 @@ test("A fresh Strategy Proposal that passes both checks receives a complete stra
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const attestation = result.strategy?.proposalTokenSafety;
   assert.strictEqual(attestation?.proposalId, result.strategy!.proposal!.proposalId);
   assert.strictEqual(attestation?.proposalVersion, 1);
@@ -1621,8 +1601,7 @@ test("Missing durable boundary evidence fails closed -- a Passed WorkState sessi
   // stale session copy cannot mask it.
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.sourceBoundaryAttestation, undefined, "no usable durable evidence must leave the attestation unset");
   assert.strictEqual(result.strategy?.proposal, undefined, "no Proposal is set when the source-boundary check is missing");
   assert.strictEqual(result.strategy?.proposalTokenSafety, undefined);
@@ -1642,8 +1621,7 @@ test("Failed durable boundary evidence fails closed -- the Proposal is never pre
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.sourceBoundaryAttestation, undefined, "a recorded Failed result must never be accepted as evidence");
   assert.strictEqual(result.strategy?.proposal, undefined);
   assert.strictEqual(result.stage, "strategy_blocked", "pickup fails fast -- before any AI call -- instead of diagnosis-then-gate");
@@ -1659,8 +1637,7 @@ test("Missing operational Entity/Matter reference fails closed -- the Proposal i
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.proposal, undefined);
   assert.strictEqual(result.strategy?.proposalTokenSafety, undefined);
   assert.strictEqual(result.stage, "strategy_blocked");
@@ -1677,8 +1654,7 @@ test("Fresh Strategy session consumes the durable attestation from the Handoff a
   // operational context comes only from Entity_ID/Matter_ID.
   const state = fakeState({ strategy: { sourceBoundaryAttestation: undefined }, entityName: undefined, matterName: undefined });
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.ok(result.strategy?.pendingApproval, "a fresh session must reach the proposal-approval stage");
   assert.strictEqual(result.strategy!.proposal!.proposalVersion, 1);
   // The attestation was seeded from the durable marker, bound to this Handoff.
@@ -1706,8 +1682,7 @@ test("A drafted Strategy Proposal containing a known identity value fails closed
   // identity value this test needs to prove still leaks-detects correctly.
   const state = fakeState({ entityDraft: { name: "", email: "comfort@meridianfoods.com", phone: "", type: "Organisation" } });
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.proposal, undefined, "the leaked proposal must never become the current Proposal");
   assert.strictEqual(result.strategy?.proposalTokenSafety, undefined);
   assert.ok(log.sentTexts.some((t) => /known identity value \(matched field: email\)/.test(t)));
@@ -1722,7 +1697,7 @@ test("Proposal contains every required structural section", async (t) => {
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const p = result.strategy?.proposal as StrategyProposal;
 
   assert.ok(p.strategicObjective.objective, "must contain a strategic objective");
@@ -1851,8 +1826,7 @@ test("An incomplete AI-drafted proposal is held (not presented for approval) -- 
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS, { target: "none" }, incompleteProposal);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked", "an incomplete proposal must be held, not presented for approval");
   assert.strictEqual(result.awaiting, "strategy_clarification");
   assert.strictEqual(result.strategy?.proposal, undefined, "no proposal should be adopted into state on a completeness failure");
@@ -1877,7 +1851,7 @@ test("10. Approval creates the Strategy -> Finance Handoff and closes the Sales 
   await installSatisfiedResultReview(state, declaredResultContract(strategyManifest, "commit_diagnosis"), [{ kind: "strategy_proposal", ref: "fixture-proposal" }]);
   // The approval binds to the KIND of evidence the Result rests on (2026-11-14), so the fixture records the same kind the handler under test records.
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
 
   const afterApproval = await handleInterventionApproval(env, afterPickup, proposalVersion, "approve");
@@ -1905,7 +1879,7 @@ test("18. Strategy -> Finance carries the originating Handoff's tokens AND its c
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(afterPickup.entityToken, "E-47");
   assert.strictEqual(afterPickup.matterToken, "M-12");
 
@@ -1949,7 +1923,7 @@ test("Sources forwarding: a Sources-enabled upstream Handoff's canonical Call No
   const env = fakeEnv();
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
 
-  const afterPickup = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   await handleInterventionApproval(env, afterPickup, afterPickup.strategy!.pendingApproval!.proposalVersion, "approve");
 
   const props = log.handoffCreateBody?.properties;
@@ -2019,7 +1993,7 @@ test("26-29. Strategy -> Finance carries the complete curated Strategy boundary 
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   await handleInterventionApproval(env, afterPickup, afterPickup.strategy!.pendingApproval!.proposalVersion, "approve");
 
   const items: { text: { content: string } }[] = log.handoffCreateBody.properties["Verified Facts & Sources"].rich_text;
@@ -2057,7 +2031,7 @@ test("The Strategy boundary representation is not truncated at 1900 characters -
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   await handleInterventionApproval(env, afterPickup, afterPickup.strategy!.pendingApproval!.proposalVersion, "approve");
 
   const items: { text: { content: string } }[] = log.handoffCreateBody.properties["Verified Facts & Sources"].rich_text;
@@ -2088,8 +2062,7 @@ test("Provenance gate: a Sales -> Strategy Handoff with NO Commercial Value Evid
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked", "missing provenance must fail closed -- now already at pickup, before any AI call");
   assert.strictEqual(result.awaiting, "strategy_clarification");
   assert.strictEqual(result.strategy?.approvalState, undefined, "no approval request is staged without provenance");
@@ -2113,8 +2086,7 @@ test("Provenance gate: a malformed Commercial Value Evidence block fails closed 
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.commercialValueEvidenceBlock, undefined, "an unparseable block is never carried as if it were valid");
   assert.match(result.strategy?.commercialValueEvidenceError ?? "", /not valid JSON/);
   assert.strictEqual(result.stage, "strategy_blocked");
@@ -2132,8 +2104,7 @@ test("An upstream `Insufficient Evidence` determination does NOT fail the Strate
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(afterPickup.stage, "awaiting_intervention_approval", "Strategy may be approved even when nothing is quantified upstream");
   assert.ok(afterPickup.strategy?.pendingApproval, "Approval Needed is reached as usual");
   const carried = parseCommercialValueEvidenceBlock(afterPickup.strategy?.commercialValueEvidenceBlock ?? "");
@@ -2158,7 +2129,7 @@ test("Strategy copies the upstream Commercial Value Evidence block byte-identica
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(afterPickup.strategy?.commercialValueEvidenceBlock, DEFAULT_COMMERCIAL_VALUE_EVIDENCE_BLOCK, "pickup holds the sender's bytes");
 
   await handleInterventionApproval(env, afterPickup, afterPickup.strategy!.pendingApproval!.proposalVersion, "approve");
@@ -2217,7 +2188,7 @@ test("30. Finance cannot receive an unapproved proposal -- never budget/WTP as t
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   await handleInterventionApproval(env, afterPickup, afterPickup.strategy!.pendingApproval!.proposalVersion, "approve");
 
   const props = log.handoffCreateBody.properties;
@@ -2234,7 +2205,7 @@ test("11/21/22. Refine does not create a Finance Handoff, and a new proposal ver
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
   const originalProposalId = afterPickup.strategy!.proposal!.proposalId;
   const v1Attestation = afterPickup.strategy?.proposalTokenSafety;
@@ -2287,7 +2258,7 @@ test("SR1. Refinement text is NOT appended to state.strategyContext", async (t) 
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const contextBefore = afterPickup.strategy?.context;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
   const afterRefine = await handleInterventionApproval(env, afterPickup, proposalVersion, "refine");
@@ -2304,7 +2275,7 @@ test("SR2. A refinement request containing 'Meridian Foods Ghana Ltd' does not c
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const contextBefore = afterPickup.strategy?.context;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
   const afterRefine = await handleInterventionApproval(env, afterPickup, proposalVersion, "refine");
@@ -2322,7 +2293,7 @@ test("SR3. A refinement request containing 'Ama Mensah' does not contaminate Str
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const contextBefore = afterPickup.strategy?.context;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
   const afterRefine = await handleInterventionApproval(env, afterPickup, proposalVersion, "refine");
@@ -2351,7 +2322,7 @@ test("SR4. The existing Strategy Proposal remains the revision source -- the sys
   } as any;
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const originalProposal = afterPickup.strategy?.proposal!;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
   const afterRefine = await handleInterventionApproval(env, afterPickup, proposalVersion, "refine");
@@ -2400,7 +2371,7 @@ test("SR6. The revised proposal still requires Martin's Approve/Refine/Reject --
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
   const afterRefine = await handleInterventionApproval(env, afterPickup, proposalVersion, "refine");
 
@@ -2417,7 +2388,7 @@ test("SR7. Refinement does not write the raw instruction into Handoff Verified F
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
   const afterRefine = await handleInterventionApproval(env, afterPickup, proposalVersion, "refine");
 
@@ -2438,7 +2409,7 @@ test("12/25. Reject records the rejection, closes the current attempt, and creat
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const { proposalVersion } = afterPickup.strategy?.pendingApproval!;
 
   const afterReject = await handleInterventionApproval(env, afterPickup, proposalVersion, "reject");
@@ -2508,8 +2479,7 @@ test("Lifecycle guard: a WorkSession awaiting intervention approval is never pic
   const pendingBefore = structuredClone(state.strategy?.pendingApproval);
   const historyBefore = structuredClone(state.strategy?.proposalHistory);
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   // forbiddenAi() throws on any AI call, so reaching here means none happened.
   assert.deepStrictEqual(result.strategy?.proposal, proposalBefore, "Proposal v1 is untouched");
   assert.strictEqual(result.strategy?.proposal?.proposalVersion, 1, "no version increment");
@@ -2538,7 +2508,7 @@ test("Lifecycle guard: REFINEMENT_REQUESTED also refuses re-pickup, and explicit
   env.AI = fakeAi(SUFFICIENT_DIAGNOSIS);
 
   // A real first pickup produces v1 and enters the approval gate.
-  const afterPickup = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(afterPickup.strategy?.approvalState, "AWAITING_INTERVENTION_APPROVAL");
   const v1Id = afterPickup.strategy!.proposal!.proposalId;
 
@@ -2550,7 +2520,7 @@ test("Lifecycle guard: REFINEMENT_REQUESTED also refuses re-pickup, and explicit
   // The Handoff is (still) served as Pending -- a re-pickup in this state is refused.
   env.AI = forbiddenAi();
   const patchesBefore = log.handoffPatchBodies.length;
-  const afterRepickup = await handlePickup(env, afterRefine, STRATEGY_SKILLS);
+  const afterRepickup = (await handlePickup(env, afterRefine, STRATEGY_SKILLS)).state;
   assert.strictEqual(afterRepickup.strategy?.approvalState, "REFINEMENT_REQUESTED", "refinement state unchanged");
   assert.strictEqual(afterRepickup.strategy?.proposal?.proposalVersion, 1, "no version increment from a pickup");
   assert.deepStrictEqual(afterRepickup.strategy?.pendingRefinement, refinementBefore, "the Refine binding is untouched");
@@ -2608,7 +2578,7 @@ test("Telegram callback_data byte-limit regression: every strategy-proposal butt
   // reject the entire message (buttons included) with no visible error.
   const state = fakeState({ workId: "a1b2c3d4-e5f6-47a8-89ab-cdef01234567" });
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.ok(result.strategy?.pendingApproval, "a pendingStrategyApproval must be set for this test to be meaningful");
 
   const buttonRows = state.pendingActionSummary!.buttons;
@@ -2626,7 +2596,7 @@ test("Marketing-specific work is routed to Marketing when there is no recommenda
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS, { target: "marketing", reason: "Positioning decision needed." });
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(afterPickup.strategy!.pendingHandoff!.unit, "Marketing");
   assert.strictEqual(afterPickup.strategy!.pendingHandoff!.hat, "Marketing Strategist");
 
@@ -2648,8 +2618,7 @@ test("Strategy -> downstream: a failed Handoff creation must not invoke the /che
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS, { target: "marketing", reason: "Positioning decision needed." });
   const state = fakeState();
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: string, init?: any) => {
     const urlStr = String(url);
@@ -2679,8 +2648,7 @@ test("Missing-evidence work is NOT routed anywhere: a 'research' target resolves
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS, { target: "research", reason: "Regional logistics capacity evidence needed." });
   const state = fakeState();
 
-  const afterPickup = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const afterPickup = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(afterPickup.strategy?.pendingHandoff, undefined, "no downstream Handoff may be proposed for a missing-evidence diagnosis");
   assert.strictEqual(log.handoffCreateBody, null, "and none may be written");
 });
@@ -2693,8 +2661,7 @@ test("39. The generic downstream classifier can never route to Finance -- Financ
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS, { target: "finance", reason: "should be impossible" });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.pendingHandoff, undefined);
   assert.strictEqual(log.handoffCreateBody, null);
 });
@@ -2716,8 +2683,7 @@ test("36/37/38. Closed-context protections remain intact -- missing Entity_Token
   env.AI = forbiddenAi();
   const state = fakeState();
 
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.diagnosis, undefined, "no diagnosis should have been attempted");
 });
 
@@ -2729,7 +2695,7 @@ test("Missing Telegram stream configuration fails closed rather than throwing", 
 
   // Must not throw even though every sendWorkspaceHatMessage call in the
   // pipeline will fail closed (return undefined) for lack of stream config.
-  const result = await handlePickup(env, state, STRATEGY_SKILLS);
+  const result = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
 });
 
@@ -3197,8 +3163,7 @@ test("Skills: no composition call is ever addressed as a specialist Hat -- the S
   const { ai, calls } = fakeAiCycle({ plan: BUSINESS_AND_BRAND });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.strictEqual(result.hat, "Strategy Analyst", "Hat switching must never happen -- the accountable Hat is unchanged");
   assert.ok(calls.some((c) => c.kind === "skill"), "the Skills genuinely ran");
@@ -3224,8 +3189,7 @@ test("plan: one planned Strategy Skill runs and the diagnosis finishes", async (
   });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.skillFindings?.length, 1);
   assert.strictEqual(result.strategy?.skillFindings?.[0].skillId, "brand_strategy");
   assert.strictEqual(result.strategy?.skillFindings?.[0].status, "completed");
@@ -3247,8 +3211,7 @@ test("plan: Strategy Analysis plans exactly once; the planned Skills each run on
   });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(calls.filter((c) => c.kind === "plan").length, 1, "one planning decision -- no move-by-move loop");
   assert.deepStrictEqual(
     result.strategy?.skillFindings?.map((f) => f.skillId),
@@ -3278,8 +3241,7 @@ test("plan: a failed Skill is never re-run and Strategy Analysis is never asked 
   const { ai, calls } = fakeAiCycle({ plan: BUSINESS_AND_BRAND, skills: { business_strategy: FAILED_BUSINESS_FINDING } });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(calls.filter((c) => c.kind === "plan").length, 1);
   assert.strictEqual(calls.filter((c) => c.kind === "skill" && c.skillId === "business_strategy").length, 1, "the failed Skill ran once");
   assert.deepStrictEqual(result.strategy?.skillFindings?.map((f) => f.status), ["failed", "completed"]);
@@ -3293,8 +3255,7 @@ test("plan: an empty plan skips every Skill -- a genuine no-Skill determination 
   const { ai, calls } = fakeAiCycle({ plan: [] });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.deepStrictEqual(result.strategy?.skillFindings, [], "no Skill was invoked");
   assert.strictEqual(calls.filter((c) => c.kind === "skill").length, 0, "a skipped Skill is never invoked 'for completeness'");
   assert.strictEqual(calls.filter((c) => c.kind === "synthesis").length, 0, "nothing to reconcile");
@@ -3315,8 +3276,7 @@ test("plan: a planning call that fails degrades to the unchanged core diagnosis,
     console.warn = originalWarn;
   });
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.deepStrictEqual(result.strategy?.skillFindings, []);
   assert.strictEqual(result.strategy?.skillCycleUnavailable, true, "a genuine provider failure on the plan must be recorded as unavailable, never conflated with no Skill being needed");
   assert.strictEqual(result.stage, "delivered", "a composition failure must never block an otherwise-resolvable core diagnosis");
@@ -3346,8 +3306,7 @@ test("plan: a malformed plan is unusable and degrades the same way -- nothing it
     const { ai, calls } = fakeAiCycle({ planResponse: response });
     env.AI = ai;
 
-    const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+    const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
     assert.strictEqual(calls.filter((c) => c.kind === "skill").length, 0, `${name}: nothing runs`);
     assert.strictEqual(result.strategy?.skillCycleUnavailable, true, `${name}: recorded as unavailable`);
     assert.strictEqual(result.stage, "delivered", `${name}: the core diagnosis still runs`);
@@ -3360,8 +3319,7 @@ test("plan: every planned Strategy Skill failing fails closed via the existing h
   const { ai, calls } = fakeAiCycle({ plan: [{ skillId: "business_strategy" }], skills: { business_strategy: FAILED_BUSINESS_FINDING } });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "core diagnosis must never run when the only requested finding is unavailable");
   assert.strictEqual(calls.filter((c) => c.kind === "synthesis").length, 0, "nothing to reconcile");
@@ -3378,8 +3336,7 @@ test("plan: synthesis judged insufficient fails closed and never produces a prop
   });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "must never proceed to core diagnosis/proposal on an unreconciled conflict");
   assert.strictEqual(result.strategy?.proposal, undefined);
@@ -3429,8 +3386,7 @@ test("plan: a plan naming a Skill this Action did not declare is refused at the 
   const { ai, calls } = fakeAiCycle({ plan: [{ skillId: "brand_strategy" }, { skillId: "communication_strategy" }] });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), twoSkills);
-
+  const result = (await handlePickup(env, fakeState(), twoSkills)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined);
   assert.strictEqual(calls.filter((c) => c.kind === "skill").length, 0, "the plan is checked whole before any Skill runs");
@@ -3444,8 +3400,7 @@ test("plan: a plan naming something that is not a Strategy domain Skill (includi
     const { ai, calls } = fakeAiCycle({ plan: [{ skillId: id }] });
     env.AI = ai;
 
-    const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+    const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
     assert.strictEqual(result.stage, "strategy_blocked", `${id}: refused`);
     assert.strictEqual(result.strategy?.diagnosis, undefined);
     assert.strictEqual(calls.filter((c) => c.kind === "skill").length, 0);
@@ -3496,8 +3451,7 @@ test("composition never lets a Strategy Skill touch the canonical Strategy Propo
   const { ai } = fakeAiCycle({ plan: [{ skillId: "business_strategy" }], skills: { business_strategy: COMPLETED_SKILL_FINDING } });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   // NO_RECOMMENDATION_DIAGNOSIS (this file's default composition-test
   // diagnosis) never reaches developStrategyProposal at all -- confirming
   // strategyProposal stays undefined throughout composition/diagnosis/
@@ -3516,8 +3470,7 @@ test("composition reaches the existing Strategy Approval Needed gate -- a recomm
   });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "awaiting_intervention_approval");
   assert.strictEqual(result.strategy?.approvalState, "AWAITING_INTERVENTION_APPROVAL");
   assert.ok(result.strategy?.proposal, "the approval-gated proposal is built by the unchanged step, after the composition");
@@ -3563,8 +3516,7 @@ test("Evidence order: when the Handoff holds substantive approved evidence of it
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "order 1 must short-circuit -- no governed secondary source is consulted while the Handoff's own evidence is usable");
 });
@@ -3576,8 +3528,7 @@ test("Evidence order: a reference-only Handoff falls through to the approved Cal
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(NO_RECOMMENDATION_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "the exact page id replaces the title search entirely -- no nearest-record pass, and never inferred from Entity/Matter");
   assert.strictEqual(
     log.requests.filter((r) => r.includes(`GET https://api.notion.com/v1/pages/${SOURCES_PAGE_ID}`)).length,
@@ -3601,8 +3552,7 @@ test("Evidence order: an already-Consumed Call Notes record is still readable --
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered", "a Consumed record still carries approved evidence; Strategy's Held -> Pending -> re-pickup loop must be able to re-read it every attempt");
   assert.strictEqual(
     log.requests.filter((r) => r.includes(`GET https://api.notion.com/v1/pages/${SOURCES_PAGE_ID}`)).length,
@@ -3617,8 +3567,7 @@ test("Evidence order: a Superseded Call Notes record is refused -- there is no a
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "must never diagnose from a superseded record");
   const message = log.sentTexts.join("\n");
@@ -3638,8 +3587,7 @@ test("Evidence order: a record whose Approval Attestation does not match its own
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "an unverifiable attestation is never treated as approved evidence");
   const message = log.sentTexts.join("\n");
@@ -3653,8 +3601,7 @@ test("Evidence order: with no governed reference anywhere on the Handoff, Clarif
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "a reference is never inferred from Entity/Matter -- nothing is looked up without one");
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.awaiting, "strategy_clarification", "Clarification Needed, kept separate from Approval Needed");
@@ -3670,8 +3617,7 @@ test("Evidence order: a bare Call Notes id as the whole Verified Facts (HO-86's 
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked", "the diagnosis never runs on an id as if it were a business situation");
   assert.strictEqual(result.awaiting, "strategy_clarification", "Clarification Needed names the gap instead");
   assert.strictEqual(result.strategy?.approvalState, undefined);
@@ -3718,8 +3664,7 @@ test("KoraGrid: the case progresses from an approved Call Notes Handoff all the 
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(SUFFICIENT_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "no title search is issued -- the canonical page id is the whole reference");
   assert.strictEqual(
     log.requests.filter((r) => r.includes(`GET https://api.notion.com/v1/pages/${SOURCES_PAGE_ID}`)).length,
@@ -3755,8 +3700,7 @@ test("Evidence order: the approved Call Notes record's own Note reaches the Stra
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(NO_RECOMMENDATION_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.deepStrictEqual(
     log.blockReads.filter((id) => id === "cn-page-1"),
@@ -3780,8 +3724,7 @@ test("Evidence order: an approved Call Notes record with no Note never masquerad
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(SUFFICIENT_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.deepStrictEqual(
     log.blockReads.filter((id) => id === "cn-page-1"),
     [],
@@ -3811,8 +3754,7 @@ test("Evidence order: a Call Notes Note that only points at evidence is refused 
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined);
   const message = log.sentTexts.join("\n");
@@ -3867,8 +3809,7 @@ test("Evidence order: every gate ahead of the note read fails closed WITHOUT rea
       const env = fakeEnv();
       env.AI = forbiddenAi();
 
-      const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+      const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
       assert.strictEqual(result.stage, "strategy_blocked", "the gate refuses rather than proceeding");
       assert.strictEqual(result.strategy?.diagnosis, undefined, "no diagnosis runs on an unproven record");
       assert.ok(!log.blockReads.includes("cn-page-1"), "the page body was never read -- the refusal came first, and nothing was fetched for it (the Note is never even parsed into a refusal)");
@@ -3894,8 +3835,7 @@ test("Evidence order: an Evidence Package URL inside the Call Notes Note is text
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(NO_RECOMMENDATION_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   const prompt = prompts.find((p) => p.includes("Call_Notes_ID: CN-007"));
   assert.ok(prompt, "the diagnosis prompt carries the record");
@@ -3918,8 +3858,7 @@ test("Evidence order: order 1 still wins outright -- a substantive Handoff never
   const env = fakeEnv();
   env.AI = fakeAi(NO_RECOMMENDATION_DIAGNOSIS);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "order 1 short-circuits -- the store is never queried");
   assert.ok(!log.blockReads.includes("cn-page-1"), "and the record's page body is never read either");
@@ -3932,9 +3871,8 @@ test("Evidence order: repeated Strategy pickup re-reads the same Note read-only 
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(NO_RECOMMENDATION_DIAGNOSIS), prompts);
 
-  const first = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-  const second = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const first = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
+  const second = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(first.stage, "delivered");
   assert.strictEqual(second.stage, "delivered", "the Held -> Pending -> re-pickup loop re-reads the same approved evidence every attempt");
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "no title search is issued on either attempt");
@@ -3973,8 +3911,7 @@ test("Evidence order: a Note that cannot be read is a named gap on the structure
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked", "the failure is converted into the existing structured refusal, so the flow stays fail-closed");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "no diagnosis runs on a record whose substantive content could not be read");
   assert.deepStrictEqual(
@@ -4012,8 +3949,7 @@ test("failure observability: a held diagnosis records which Skills ran -- plan o
   const { ai } = fakeAiCycle({ plan: THREE_SKILL_PLAN, synthesis: { sufficient: false, insufficiencyReason: insufficiency } });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "the hold fails closed -- core diagnosis never runs on it");
   const blocker = activityLogBlocker(log);
@@ -4057,8 +3993,7 @@ test("failure observability: failed Skills keep their status metadata on the all
   });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.ok(result.strategy?.skillFindings?.every((f) => f.status === "failed"));
   const blocker = activityLogBlocker(log);
@@ -4078,8 +4013,7 @@ test("failure observability: a sufficient synthesis raises no blocker, so no inv
   const { ai, calls } = fakeAiCycle({ plan: [{ skillId: "business_strategy" }] });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.ok(calls.some((c) => c.kind === "synthesis"));
   assert.ok(calls.some((c) => c.kind === "diagnosis"));
@@ -4100,8 +4034,7 @@ test("failure observability: a hold costs exactly one plan call and one call per
   });
   env.AI = ai;
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(calls.filter((c) => c.kind === "plan").length, 1, "one planning call");
   assert.strictEqual(calls.filter((c) => c.kind === "skill").length, 3, "one call per planned Skill");
@@ -4187,7 +4120,7 @@ async function presentedProposal(t: any, answer: (n: number) => string = (n) => 
   const env = fakeEnv({ STATE_KV: kv });
   const { ai, calls } = discussionAi(answer);
   env.AI = ai;
-  const state = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
+  const state = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(state.strategy?.approvalState, "AWAITING_INTERVENTION_APPROVAL", "fixture: a proposal is awaiting Martin's decision");
   return { log, env, state, store, calls };
 }
@@ -4384,7 +4317,7 @@ test("Discuss 10. Revise is the unchanged Refine path: the discussion closes, Ma
     },
   } as any);
   env.AI = ai;
-  const state = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
+  const state = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   await handleInterventionApproval(env, state, 1, "discuss");
   await handleStrategyDiscussion(env, state, "UNIQUE-DISCUSSION-QUESTION: is the rollout too fast?");
 
@@ -4432,8 +4365,7 @@ test("Discuss 13. The re-pickup guard still refuses while a discussion is open",
   await handleInterventionApproval(env, state, 1, "discuss");
   env.AI = forbiddenAi();
 
-  const after = await handlePickup(env, state, STRATEGY_SKILLS);
-
+  const after = (await handlePickup(env, state, STRATEGY_SKILLS)).state;
   assert.strictEqual(after.strategy?.discussion?.proposalVersion, 1, "the open discussion is untouched");
   assert.strictEqual(after.strategy!.proposal!.proposalVersion, 1);
 });
@@ -4558,8 +4490,7 @@ test("Sources: the canonical Call Notes page is the evidence base even when the 
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(NO_RECOMMENDATION_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "the direct page id replaces the exact-title search entirely");
   assert.deepStrictEqual(
@@ -4591,8 +4522,7 @@ test("Sources: a defective Sources declaration stops the pickup as a clarificati
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.awaiting, "strategy_clarification");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "no diagnosis runs on a Handoff whose declared sources are defective");
@@ -4619,8 +4549,7 @@ test("Sources: an unproven canonical page stops the pickup -- neither the body n
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.ok(!log.blockReads.includes(SOURCES_PAGE_ID), "the body of an unproven record is never retrieved");
   assert.match(log.sentTexts.join("\n"), /fields_hash does not match/);
@@ -4638,8 +4567,7 @@ test("Sources: a Superseded canonical page is refused -- no approved current evi
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.match(log.sentTexts.join("\n"), /only Ready or Consumed/);
 });
@@ -4657,8 +4585,7 @@ test("Sources: an already-Consumed canonical page still carries approved evidenc
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(NO_RECOMMENDATION_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered", "a Consumed record was already consumed by Sales -- its approved evidence is still read here, read-only");
   assert.ok(!log.blockReads.includes(SOURCES_PAGE_ID), "still no body read -- the Note comes from the record's own properties");
   assert.ok(
@@ -4679,8 +4606,7 @@ test("Sources: a free-text Call_Notes_ID disagreeing with the canonical page is 
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   const message = log.sentTexts.join("\n");
   assert.match(message, /conflicting references/);
@@ -4697,8 +4623,7 @@ test("Sources: a Sources-enabled Handoff needs no free-text Call_Notes_ID at all
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(NO_RECOMMENDATION_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "delivered");
   assert.strictEqual(log.callNotesQueryBodies.length, 0, "no reference to search for -- the page id is the whole reference");
   const prompt = prompts.find((p) => p.includes("Call_Notes_ID: CN-007"));
@@ -4718,8 +4643,7 @@ test("Sources: a Handoff already claimed for another Work is refused before any 
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.strategy?.diagnosis, undefined, "must not process a Handoff that isn't genuinely Pending");
   assert.strictEqual(log.handoffPatchBodies.length, 0, "refused before any processing -- no Notion write occurs");
   assert.ok(
@@ -4747,8 +4671,7 @@ test("Sources-based pickup: a Sales -> Strategy Handoff carrying the opaque pair
   const prompts: string[] = [];
   env.AI = recordAi(fakeAi(SUFFICIENT_DIAGNOSIS), prompts);
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(
     result.strategy?.approvalState,
     "AWAITING_INTERVENTION_APPROVAL",
@@ -4778,8 +4701,7 @@ test("Sources-based pickup: a canonical Matter source whose Matter_ID disagrees 
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.diagnosis, undefined, "no diagnosis is produced");
   const message = log.sentTexts.join("\n");
@@ -4801,8 +4723,7 @@ test("Sources-based pickup: a source-boundary marker bound to OTHER identity tok
   const env = fakeEnv();
   env.AI = forbiddenAi();
 
-  const result = await handlePickup(env, fakeState(), STRATEGY_SKILLS);
-
+  const result = (await handlePickup(env, fakeState(), STRATEGY_SKILLS)).state;
   assert.strictEqual(result.stage, "strategy_blocked");
   assert.strictEqual(result.strategy?.sourceBoundaryAttestation, undefined, "unbound evidence is never accepted as a recorded check");
   const message = log.sentTexts.join("\n");

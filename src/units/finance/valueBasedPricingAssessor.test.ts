@@ -282,7 +282,7 @@ test("K. Finance Hold -- AI itself reports insufficient evidence", async (t) => 
   env.AI = fakeAi({ sufficient: false, reason_if_insufficient: "Value exists only as an unsupported assumption." });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held");
   const patch = lastHandoffPatch(log);
@@ -359,7 +359,7 @@ test("L. Finance pricing -- sufficient evidence produces a quote and rationale w
   env.AI = fakeAi(SUFFICIENT_JUDGEMENT);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "awaiting_quote_approval");
   assert.ok(result.finance?.quote, "a quote must be attached to state");
@@ -377,7 +377,7 @@ test("M. PPP protection -- rationale invoking a PPP multiplier is deterministica
   });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held", "a PPP-based rationale must never produce a quote, regardless of sufficient: true");
   const patch = lastHandoffPatch(log);
@@ -394,7 +394,7 @@ test("N. Universal-percentage protection -- a fixed percentage-of-value rational
   });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held");
   const patch = lastHandoffPatch(log);
@@ -410,7 +410,7 @@ test("O. Currency-conversion protection -- currency conversion presented as pric
   });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held");
   const patch = lastHandoffPatch(log);
@@ -426,7 +426,7 @@ test("Budget/WTP-as-basis protection -- a rationale that admits using budget as 
   });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held");
   const patch = lastHandoffPatch(log);
@@ -442,7 +442,7 @@ test("P. Diagnosis-first pricing -- a defined diagnostic can be priced without a
   });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "awaiting_quote_approval", "a diagnostic-only engagement must be priceable without a chosen downstream intervention");
   assert.ok(result.finance?.quote);
@@ -457,7 +457,7 @@ test("Deterministic validation overrides sufficient: true when value-at-stake is
   });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held", "the AI must not be able to force a quote through sufficient: true when its own value-at-stake is assumption-only");
   const patch = lastHandoffPatch(log);
@@ -470,7 +470,7 @@ test("Deterministic validation overrides sufficient: true when no positive price
   env.AI = fakeAi({ ...SUFFICIENT_JUDGEMENT, price: -5 });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held");
 });
@@ -545,7 +545,7 @@ test("Finance pickup refuses a Handoff that is already Picked-up", async (t) => 
   env.AI = fakeAi(SUFFICIENT_JUDGEMENT);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.finance?.quote, undefined, "must not process a Handoff that isn't genuinely Pending");
   assert.strictEqual(log.handoffPatchBodies.length, 0, "no Notion write should occur -- refused before any processing");
@@ -557,7 +557,7 @@ test("Finance pickup refuses an already-Closed Handoff", async (t) => {
   env.AI = fakeAi(SUFFICIENT_JUDGEMENT);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.finance?.quote, undefined);
   assert.strictEqual(log.handoffPatchBodies.length, 0);
@@ -569,7 +569,7 @@ test("Finance pickup refuses a Held Handoff (no explicit retry to Pending)", asy
   env.AI = fakeAi(SUFFICIENT_JUDGEMENT);
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.finance?.quote, undefined);
   assert.strictEqual(log.handoffPatchBodies.length, 0);
@@ -1125,7 +1125,7 @@ test("Finance parses the structured Commercial Value Evidence block and feeds it
     },
   } as any;
 
-  const result = await handlePickup(env, fakeState(), NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, fakeState(), NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "awaiting_quote_approval");
   const structuredIdx = prompt.indexOf("=== UPSTREAM COMMERCIAL VALUE EVIDENCE");
@@ -1154,7 +1154,7 @@ test("Valid non-assumption evidence stays priceable under the existing validator
   await installSatisfiedResultReview(state, declaredResultContract(financeManifest, "price"), [{ kind: "pricing_judgment", ref: "fixture-quote" }]);
   // The approval binds to the KIND of evidence the Result rests on (2026-11-14), so the fixture records the same kind the handler under test records.
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "awaiting_quote_approval", "a Satisfied determination is not held by the structured pre-check");
   assert.strictEqual(result.finance!.quote!.price, 15000);
@@ -1170,7 +1170,7 @@ test("Missing quantified value reaches Finance as a Finance-owned clarification 
     },
   } as any;
 
-  const result = await handlePickup(env, fakeState(), NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, fakeState(), NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held", "the Work item itself is held -- nothing is escalated as a governance block");
   assert.strictEqual(result.awaiting, "value_context_more", "Finance's own clarification continuation owns the loop");
@@ -1262,7 +1262,7 @@ test("No forbidden pricing basis can enter through the structured value-evidence
   env.AI = fakeAi({ ...SUFFICIENT_JUDGEMENT, rationale: "Priced by taking the client's disclosed budget as the pricing basis." });
   const state = fakeState();
 
-  const result = await handlePickup(env, state, NO_ACTION_SKILLS);
+  const result = (await handlePickup(env, state, NO_ACTION_SKILLS)).state;
 
   assert.strictEqual(result.stage, "handoff_held", "a Satisfied upstream determination never bypasses the existing pricing validation");
   assert.strictEqual(result.finance?.quote, undefined);

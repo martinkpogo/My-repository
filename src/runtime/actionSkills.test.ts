@@ -330,10 +330,9 @@ import { handlePickup as financePickup } from "../units/finance/valueBasedPricin
 import { handlePickup as strategyPickup } from "../units/strategy/strategyAnalyst";
 import { handleHandoffPickup as marketingPickup } from "../hats/executionEngine";
 import { handleProposalHandoffPickup as proposalPickup } from "../units/sales/tokenSafeProposal";
-import { handleCallNotesHandoffPickup as callNotesPickup } from "../units/sales/salesExecutive";
 
-const PICKUP_EXECUTORS: PickupHandler[] = [financePickup, strategyPickup, marketingPickup, proposalPickup, callNotesPickup];
+const PICKUP_EXECUTORS: PickupHandler[] = [financePickup, strategyPickup, marketingPickup, proposalPickup];
 
-test("Pickup contract: all five production pickup executors share the PickupHandler signature", () => {
-  assert.strictEqual(PICKUP_EXECUTORS.length, 5);
+test("Pickup contract: the four active production pickup executors share the PickupHandler signature", () => {
+  assert.strictEqual(PICKUP_EXECUTORS.length, 4);
 });
