@@ -231,6 +231,51 @@ function normalizeNextStep(
 }
 
 /**
+ * IA-6 empty-output guard: usable output is a non-empty string after
+ * trimming. `HatActionDecision.draft` is typed as an optional string, but
+ * the value actually arrives from the model's JSON -- missing, non-string,
+ * empty and whitespace-only values all reach this code in production, and
+ * an empty string used to be stored and presented for approval as if it
+ * were content.
+ */
+function isUsableOutput(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** The one message Martin gets whenever usable content could not be produced -- generation safeguard and approval-callback revalidation alike. */
+const EMPTY_OUTPUT_MESSAGE =
+  "⛔ I couldn't produce usable content, so nothing can be approved. No approval was recorded. Please ask me to try again.";
+
+/**
+ * The single blocked path for unusable Marketing output (IA-6). Clears the
+ * stale draft / pending-approval / next-step state that could expose an
+ * older result, holds the Work on the `_blocked` stage convention with
+ * `awaiting` and `pendingActionSummary` cleared, finishes the live status
+ * with a failed outcome, records a metadata-only Activity Log Blocker
+ * (never a Complete outcome), and tells Martin. No approval controls are
+ * created and no automatic retry runs -- the existing second drafting call
+ * is already the drafting attempt.
+ */
+async function blockOnEmptyOutput(env: Env, state: WorkState, rationale: string): Promise<void> {
+  const marketing = marketingOf(state);
+  marketing.draft = undefined;
+  marketing.pendingPaidMediaAction = undefined;
+  marketing.pendingNextStep = undefined;
+  state.pendingActionSummary = undefined;
+  state.awaiting = undefined;
+  state.stage = "marketing_blocked";
+  await finishWorkStatus(env, state, "⛔ I couldn't produce usable content -- nothing can be approved.", "failed");
+  await logActivity(env, {
+    entry: `Marketing (${state.hat}) blocked — unusable output`,
+    type: "Blocker",
+    area: "Marketing",
+    decisionRationale: rationale,
+    outcome: "Blocked",
+  });
+  await sendWorkspaceHatMessage(env, state, EMPTY_OUTPUT_MESSAGE);
+}
+
+/**
  * Shared per-Hat execution, used by every one of the five Marketing Hats
  * -- relocated unchanged from executionEngine.ts's former runMarketingHat.
  * Loads only the current Hat's own full definition (never the other
@@ -475,8 +520,24 @@ async function runMarketingHat(env: Env, state: WorkState): Promise<WorkState> {
   }
 
   // action === "draft"
+  // IA-6: this branch is only ever reached from the SECOND, actual
+  // drafting call -- the decide-only pass intentionally returns
+  // `action: "draft"` with no content to trigger it, and that first-pass
+  // sentinel is never validated or rejected here. Validate the final
+  // result BEFORE storing the draft, normalizing its next step, or
+  // creating any approval control.
+  if (!isUsableOutput(decision.draft)) {
+    const cause =
+      decision.draft === undefined || decision.draft === null
+        ? "no draft content"
+        : typeof decision.draft === "string"
+          ? "a blank draft (whitespace only)"
+          : `a non-string draft (typeof ${typeof decision.draft})`;
+    await blockOnEmptyOutput(env, state, `The drafting pass returned ${cause}. Refusing to present unusable content for approval.`);
+    return state;
+  }
   const isPaidMedia = hatName === "Digital Marketer" && decision.involves_spend === true;
-  marketingOf(state).draft = decision.draft ?? "";
+  marketingOf(state).draft = decision.draft;
   // The usual next step is only offered after Martin approves the draft (or,
   // for Digital Marketer, approves the spend). The model chooses it from this
   // Hat's own `handsOverTo` notes; normalizeNextStep rejects any other target.
@@ -885,6 +946,21 @@ export async function handleDraftApproval(env: Env, state: WorkState, approved: 
     await sendWorkspaceHatMessage(env, state, "This draft approval has already been resolved -- nothing to do.");
     return state;
   }
+  // IA-6: revalidate the EXACT content being approved immediately before
+  // any approval side effect -- before the pending approval summary is
+  // cleared. An approval of missing/blank content records nothing: no
+  // evidence, no Result approval, no Complete Activity, no output capture,
+  // no completion, no Handoff closure and no next-step offer. The stage
+  // guard above keeps its stale/duplicate-callback protection, and the
+  // blocked stage it leaves behind can never look like a pending approval.
+  if (approved && !isUsableOutput(state.marketing?.draft)) {
+    await blockOnEmptyOutput(
+      env,
+      state,
+      "Martin approved a pending draft whose stored content is missing or blank. Refusing to record approval without usable content.",
+    );
+    return state;
+  }
   state.pendingActionSummary = undefined;
 
   if (!approved) {
@@ -1108,6 +1184,21 @@ export const MARKET_PAID_CALLBACK_PREFIX = "marketpaid" as const;
 export async function handlePaidMediaApproval(env: Env, state: WorkState, approved: boolean): Promise<WorkState> {
   if (state.stage !== "awaiting_paid_media_approval") {
     await sendWorkspaceHatMessage(env, state, "This spend approval has already been resolved -- nothing to do.");
+    return state;
+  }
+  // IA-6: the same revalidation for the paid-media path, on the exact
+  // `pendingPaidMediaAction.description` being approved and immediately
+  // before any approval side effect. The separate explicit spend approval
+  // (LOG-1202) is untouched: a VALID action still records `paid_media_action`
+  // + `spend_approval` evidence exactly as before; only an unusable one is
+  // refused here -- no evidence, no Complete Activity, no output capture,
+  // no completion, no next-step offer.
+  if (approved && !isUsableOutput(state.marketing?.pendingPaidMediaAction?.description)) {
+    await blockOnEmptyOutput(
+      env,
+      state,
+      "Martin approved a pending paid-media action whose stored description is missing or blank. Refusing to record spend approval without usable content.",
+    );
     return state;
   }
   state.pendingActionSummary = undefined;
