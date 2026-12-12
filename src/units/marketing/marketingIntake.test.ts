@@ -369,3 +369,35 @@ test("a 'confirmed' Work without a registered Marketing Hat falls back to the no
   assertClarificationHeld(result);
   assert.equal(h.aiCalls.length, 1, "the intake's Stage 1 ran");
 });
+
+// --- IA-6 empty-output guard -------------------------------------------------
+
+test("Marketing empty-output guard: a first-pass sentinel draft still reaches the drafting call, and a valid second-pass draft follows the normal approval path", async (t) => {
+  // The decide-only pass intentionally answers `action: "draft"` with NO
+  // content -- that sentinel must trigger the second, actual drafting call
+  // and never be validated or rejected itself.
+  const h = makeHarness(t, [json({ action: "draft" }), json({ action: "draft", draft: "A drafted output.", involves_spend: false })]);
+  const state = workState({ hat: "Marketing Strategist" });
+
+  const result = await startConfirmedMarketingHat(h.env, state, "Plan a campaign for the free consultancy offer.");
+
+  assert.equal(h.aiCalls.length, 2, "the first-pass sentinel must reach the drafting call instead of being rejected");
+  assert.ok(h.aiCalls[0].system.includes("THIS PASS ONLY DECIDES"), "the first call is the decide-only pass");
+  assert.ok(!h.aiCalls[1].system.includes("THIS PASS ONLY DECIDES"), "the second call is the actual drafting pass");
+  assertDispatchedToDraft(result);
+  assert.equal(result.marketing?.draft, "A drafted output.", "a valid second-pass draft follows the normal approval path");
+  assert.ok(!h.sentMessages.some((m) => m.includes("I couldn't produce usable content")), "a valid second pass is never blocked");
+  assert.deepEqual(h.unexpectedUrls, [], "no unexpected external call may happen");
+
+  // The same guard on the OTHER outcome: a blank second pass is blocked --
+  // proving the validation lives on the final drafting result only.
+  const h2 = makeHarness(t, [json({ action: "draft" }), json({ action: "draft", draft: "   " })]);
+  const blocked = await startConfirmedMarketingHat(h2.env, workState({ hat: "Marketing Strategist" }), "Plan a campaign.");
+
+  assert.equal(h2.aiCalls.length, 2, "the sentinel still reaches the drafting call before the guard runs");
+  assert.equal(blocked.stage, "marketing_blocked", "a blank final drafting result is blocked");
+  assert.equal(blocked.marketing?.draft, undefined, "no blank draft is stored");
+  assert.equal(blocked.pendingActionSummary, undefined, "no approval controls are created");
+  assert.ok(h2.sentMessages.some((m) => m.includes("I couldn't produce usable content")), "Martin is told nothing can be approved");
+  assert.ok(!h2.sentMessages.some((m) => m.includes("Approve this?")), "no approval gate is presented");
+});

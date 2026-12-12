@@ -62,7 +62,7 @@ function fakeWorkState(overrides: Partial<WorkState> = {}): WorkState {
   } as WorkState;
 }
 
-function mockTelegramFetch(t: any) {
+function mockTelegramFetch(t: any, capture?: { logBodies?: string[]; notionUrls?: string[] }) {
   const originalFetch = globalThis.fetch;
   const sentTexts: string[] = [];
   globalThis.fetch = (async (url: string, init?: any) => {
@@ -74,6 +74,18 @@ function mockTelegramFetch(t: any) {
         // editMessageText and text-less actions carry no capturable text
       }
       return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }
+    // Optional capture (IA-6 empty-output guard tests): record every
+    // non-Telegram call so a test can prove WHICH external writes happened.
+    // Without a capture this helper behaves exactly as before.
+    if (capture) {
+      const method = init?.method ?? "GET";
+      capture.notionUrls?.push(`${method} ${String(url)}`);
+      if (method === "POST" && String(url).endsWith("/v1/pages")) {
+        capture.logBodies?.push(String(init?.body ?? ""));
+        return new Response(JSON.stringify({ id: "log-entry", url: "https://notion.so/log-entry", parent: { type: "data_source_id", data_source_id: "activity-log-ds" }, properties: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
     }
     if (String(url).includes("/blocks/") && String(url).includes("/children")) {
       return new Response(JSON.stringify({ results: [{ type: "paragraph", paragraph: { rich_text: [{ plain_text: "Governance content." }] } }] }), { status: 200 });
@@ -197,7 +209,7 @@ test("marketingManifest: awaitingHandlers registers marketing_feedback and marke
 // Live work status (src/runtime/workStatus.ts) for a Marketing Hat run.
 // ---------------------------------------------------------------------------
 
-function mockHatRunFetch(t: any): string[] {
+function mockHatRunFetch(t: any, logBodies?: string[]): string[] {
   const originalFetch = globalThis.fetch;
   const sentTexts: string[] = [];
   globalThis.fetch = (async (url: string, init?: any) => {
@@ -215,6 +227,7 @@ function mockHatRunFetch(t: any): string[] {
       return new Response(JSON.stringify({ id, url: u, parent: { type: "page", page_id: "governance-root" }, properties: {} }), { status: 200 });
     }
     if (method === "POST" && u.endsWith("/v1/pages")) {
+      logBodies?.push(String(init?.body ?? ""));
       return new Response(JSON.stringify({ id: "log", url: "https://notion.so/log", parent: { type: "data_source_id", data_source_id: "activity-log-ds" }, properties: {} }), { status: 200 });
     }
     throw new Error(`Unexpected fetch in marketingManifest status test: ${method} ${u}`);
@@ -905,4 +918,231 @@ test("the Checker is declared to receive the answered questions (the shared sess
   const action = marketingManifest.hats["Marketing Strategist"].actions.find((a) => a.advisoryAssessment);
   const pairs = ["Q: Goal? A: 10,000 cedis a month"];
   assert.deepStrictEqual(action?.advisoryAssessment?.answeredQuestions?.(fakeWorkState({ marketing: { qaPairs: pairs } })), pairs);
+});
+
+// ---------------------------------------------------------------------------
+// IA-6 empty-output guard: unusable final output never reaches approval.
+// ---------------------------------------------------------------------------
+
+/** The exact message the guard sends Martin (generation and callbacks alike). */
+const EMPTY_OUTPUT_MESSAGE = "⛔ I couldn't produce usable content, so nothing can be approved. No approval was recorded. Please ask me to try again.";
+
+/** The Notion URL the one permitted metadata-only Blocker log is written to. */
+const LOG_POST_URL = "POST https://api.notion.com/v1/pages";
+
+function assertBlockerLog(logBody: string, label: string) {
+  assert.ok(logBody.includes("unusable output"), `${label}: the Blocker names the unusable-output defect`);
+  assert.ok(logBody.includes('"Type":{"select":{"name":"Blocker"}}'), `${label}: recorded as a Blocker`);
+  assert.ok(logBody.includes('"Outcome":{"select":{"name":"Blocked"}}'), `${label}: outcome is Blocked`);
+  assert.ok(!logBody.includes('"name":"Complete"'), `${label}: never a Complete outcome`);
+  assert.ok(
+    logBody.includes('"Decisions":{"rich_text":[{"text":{"content":""}}]}'),
+    `${label}: metadata-only -- no decision/content payload is written`,
+  );
+}
+
+test("Marketing empty-output guard: a final drafting result that is missing, non-string, empty or whitespace-only is blocked before approval controls or success are created", async (t) => {
+  const logBodies: string[] = [];
+  const sentTexts = mockHatRunFetch(t, logBodies);
+
+  const finalOutputs: [string, unknown][] = [
+    ["missing", undefined],
+    ["non-string", 42],
+    ["empty", ""],
+    ["whitespace-only", "   "],
+  ];
+  for (const [label, finalDraft] of finalOutputs) {
+    logBodies.length = 0;
+    let aiCalls = 0;
+    const env = fakeEnv({
+      AI_MODEL_PRIMARY: "test-model",
+      AI_MODEL_LIGHT: "test-model-light",
+      ACTIVITY_LOG_DATA_SOURCE_ID: "activity-log-ds",
+      AI: {
+        run: async () => {
+          aiCalls++;
+          // Every odd call is the decide-only pass: its first-pass
+          // sentinel is action "draft" with NO content by design.
+          if (aiCalls % 2 === 1) return { response: JSON.stringify({ action: "draft" }) };
+          return { response: JSON.stringify({ action: "draft", draft: finalDraft }) };
+        },
+      } as any,
+    });
+
+    const out = await dispatchMarketingHat(
+      env,
+      fakeWorkState({
+        marketing: {
+          taskText: "Plan a campaign.",
+          draft: "a stale earlier draft",
+          pendingNextStep: { toHat: "Content Strategist", forWhat: "turn it into content themes" },
+        },
+        pendingActionSummary: { label: "Stale: Marketing draft", message: "old", buttons: [], createdAt: new Date().toISOString() },
+      }),
+    );
+
+    assert.equal(aiCalls, 2, `${label}: the first-pass sentinel must reach the drafting call, never be rejected`);
+    assert.equal(out.stage, "marketing_blocked", `${label}: the Work is blocked, never marked successful`);
+    assert.equal(out.awaiting, undefined, `${label}: awaiting is cleared`);
+    assert.equal(out.pendingActionSummary, undefined, `${label}: no pending approval/next-step controls remain`);
+    assert.equal(out.marketing?.draft, undefined, `${label}: the stale draft is cleared`);
+    assert.equal(out.marketing?.pendingNextStep, undefined, `${label}: no next-step state survives`);
+    assert.ok(!sentTexts.some((m) => m.includes("Approve this?")), `${label}: no approval buttons are presented`);
+    assert.ok(!sentTexts.some((m) => m.includes("needs your spend approval")), `${label}: no spend-approval card is presented`);
+    assert.ok(sentTexts.some((m) => m.includes(EMPTY_OUTPUT_MESSAGE)), `${label}: Martin is told nothing can be approved`);
+    assert.equal(logBodies.length, 1, `${label}: exactly one Activity Log write happens`);
+    assertBlockerLog(logBodies[0], label);
+  }
+
+  // The same guard on Digital Marketer's paid-media generation path: no
+  // pending paid-media action, no spend-approval card, same blocked stage.
+  logBodies.length = 0;
+  let paidCalls = 0;
+  const paidEnv = fakeEnv({
+    AI_MODEL_PRIMARY: "test-model",
+    AI_MODEL_LIGHT: "test-model-light",
+    ACTIVITY_LOG_DATA_SOURCE_ID: "activity-log-ds",
+    AI: {
+      run: async () => {
+        paidCalls++;
+        if (paidCalls % 2 === 1) return { response: JSON.stringify({ action: "draft" }) };
+        return { response: JSON.stringify({ action: "draft", draft: "   ", involves_spend: true }) };
+      },
+    } as any,
+  });
+  const paidOut = await dispatchMarketingHat(
+    paidEnv,
+    fakeWorkState({
+      hat: "Digital Marketer",
+      marketing: {
+        taskText: "Run a paid campaign.",
+        pendingPaidMediaAction: { description: "stale earlier spend action" },
+      },
+    }),
+  );
+  assert.equal(paidCalls, 2, "paid media: the sentinel reaches the drafting call");
+  assert.equal(paidOut.stage, "marketing_blocked", "paid media: the Work is blocked");
+  assert.equal(paidOut.marketing?.pendingPaidMediaAction, undefined, "paid media: no pending paid-media action is created");
+  assert.equal(paidOut.marketing?.draft, undefined, "paid media: no draft is stored");
+  assert.ok(!sentTexts.some((m) => m.includes("needs your spend approval")), "paid media: no spend-approval card is presented");
+  assert.equal(logBodies.length, 1, "paid media: exactly one Activity Log write happens");
+  assertBlockerLog(logBodies[0], "paid media");
+
+  assert.equal(
+    sentTexts.filter((m) => m.includes(EMPTY_OUTPUT_MESSAGE)).length,
+    finalOutputs.length + 1,
+    "every blocked case tells Martin exactly once",
+  );
+});
+
+test("Marketing empty-output guard: approving a draft whose stored content is missing, empty or blank is refused before evidence, Result approval, Complete Activity, output capture, completion or Handoff closure", async (t) => {
+  const capture = { logBodies: [] as string[], notionUrls: [] as string[] };
+  const sentTexts = mockTelegramFetch(t, capture);
+  const badDrafts: unknown[] = [undefined, 42, "", "   "];
+
+  for (const bad of badDrafts) {
+    capture.logBodies.length = 0;
+    capture.notionUrls.length = 0;
+    const state = fakeWorkState({
+      stage: "awaiting_marketing_draft_approval",
+      handoffId: "handoff-ia6-1",
+      pendingActionSummary: {
+        label: "Marketing draft: Marketing Strategist",
+        message: "Approve this?",
+        buttons: [[{ text: "✅ Approve", callback_data: "marketdraft:work-1:approve" }]],
+        createdAt: new Date().toISOString(),
+      },
+      marketing: {
+        draft: bad,
+        pendingNextStep: { toHat: "Content Strategist", forWhat: "turn it into content themes" },
+      },
+      resultReview: {
+        expectedResult: "A draft approved by Martin",
+        completionCriteria: ["Martin's approval is recorded"],
+        gateStatus: "pending",
+        outputApprovalClosesWork: true,
+      },
+    } as any);
+
+    await handleDraftApproval(fakeEnv({ ACTIVITY_LOG_DATA_SOURCE_ID: "activity-log-ds" }), state, true);
+
+    assert.equal(state.stage, "marketing_blocked", "the Work is blocked, never complete");
+    assert.equal(state.resultReview?.evidence, undefined, "no marketing_output or operator_approval evidence is recorded");
+    assert.equal(state.resultReview?.approval, undefined, "no Result approval is recorded");
+    assert.equal(state.outputDelivery, undefined, "the output is never captured for delivery");
+    assert.equal(state.pendingActionSummary, undefined, "the pending approval cannot remain valid-looking");
+    assert.equal(state.marketing?.pendingNextStep, undefined, "no next-step offer state survives");
+    assert.equal(state.awaiting, undefined, "awaiting is cleared");
+    assert.equal(state.marketing?.draft, undefined, "the unusable draft is cleared");
+    assert.ok(!sentTexts.some((m) => m.includes("Approved.")), "no approval message is sent");
+    assert.ok(!sentTexts.some((m) => m.includes("Hand this to")), "no next-step offer is sent");
+    assert.ok(sentTexts.some((m) => m.includes(EMPTY_OUTPUT_MESSAGE)), "Martin is told nothing can be approved");
+    // The ONLY external write is the metadata-only Blocker log: no Handoff
+    // read/update, no second log entry, nothing else.
+    assert.deepEqual(capture.notionUrls, [LOG_POST_URL], "no Handoff closure or other Notion call may happen");
+    assert.equal(capture.logBodies.length, 1, "exactly one Activity Log write happens");
+    assertBlockerLog(capture.logBodies[0], "draft callback");
+  }
+
+  assert.equal(
+    sentTexts.filter((m) => m.includes(EMPTY_OUTPUT_MESSAGE)).length,
+    badDrafts.length,
+    "each refused approval tells Martin exactly once",
+  );
+});
+
+test("Marketing empty-output guard: approving a paid-media action whose description is missing, empty or blank is refused before spend evidence, Complete Activity, output capture, completion or a next-step offer", async (t) => {
+  const capture = { logBodies: [] as string[], notionUrls: [] as string[] };
+  const sentTexts = mockTelegramFetch(t, capture);
+  const badDescriptions: unknown[] = [undefined, 42, "", "   "];
+
+  for (const bad of badDescriptions) {
+    capture.logBodies.length = 0;
+    capture.notionUrls.length = 0;
+    const state = fakeWorkState({
+      hat: "Digital Marketer",
+      stage: "awaiting_paid_media_approval",
+      pendingActionSummary: {
+        label: "Paid media spend: Digital Marketer",
+        message: "Approve this budget/spend?",
+        buttons: [[{ text: "✅ Approve spend", callback_data: "marketpaid:work-1:approve" }]],
+        createdAt: new Date().toISOString(),
+      },
+      marketing: {
+        pendingPaidMediaAction: { description: bad } as any,
+        draft: "stale draft text",
+        pendingNextStep: { toHat: "Marketing Strategist", forWhat: "take the campaign further" },
+      },
+      resultReview: {
+        expectedResult: "A paid-media action with spend approval",
+        completionCriteria: ["Spend approval is recorded"],
+        gateStatus: "pending",
+        outputApprovalClosesWork: true,
+      },
+    } as any);
+
+    await handlePaidMediaApproval(fakeEnv({ ACTIVITY_LOG_DATA_SOURCE_ID: "activity-log-ds" }), state, true);
+
+    assert.equal(state.stage, "marketing_blocked", "the Work is blocked, never complete");
+    assert.equal(state.resultReview?.evidence, undefined, "no paid_media_action or spend_approval evidence is recorded");
+    assert.equal(state.resultReview?.approval, undefined, "no Result approval is recorded");
+    assert.equal(state.outputDelivery, undefined, "the action is never captured for delivery");
+    assert.equal(state.marketing?.pendingPaidMediaAction, undefined, "the unusable pending action is cleared");
+    assert.equal(state.marketing?.pendingNextStep, undefined, "no next-step offer state survives");
+    assert.equal(state.marketing?.draft, undefined, "the stale draft is cleared");
+    assert.equal(state.pendingActionSummary, undefined, "the pending spend approval cannot remain valid-looking");
+    assert.ok(!sentTexts.some((m) => m.includes("Spend approved.")), "no spend-approval message is sent");
+    assert.ok(!sentTexts.some((m) => m.includes("Hand this to")), "no next-step offer is sent");
+    assert.ok(sentTexts.some((m) => m.includes(EMPTY_OUTPUT_MESSAGE)), "Martin is told nothing can be approved");
+    // The ONLY external write is the metadata-only Blocker log.
+    assert.deepEqual(capture.notionUrls, [LOG_POST_URL], "no other Notion call may happen");
+    assert.equal(capture.logBodies.length, 1, "exactly one Activity Log write happens");
+    assertBlockerLog(capture.logBodies[0], "paid-media callback");
+  }
+
+  assert.equal(
+    sentTexts.filter((m) => m.includes(EMPTY_OUTPUT_MESSAGE)).length,
+    badDescriptions.length,
+    "each refused spend approval tells Martin exactly once",
+  );
 });
